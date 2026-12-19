@@ -97,7 +97,7 @@ def gui():
             self.photo = None
             self.reader = None
             self.found = queue.Queue()
-            self.reported = set()  # nieprzetłumaczone kwestie już zgłoszone w oknie
+            self.reported = set()
             self.blank_requests = queue.Queue()
 
             c = self.canvas = tk.Canvas(self, highlightthickness=0, bd=0, bg=theme.color_at(0, 1))
@@ -194,7 +194,6 @@ def gui():
             while not self.blank_requests.empty():
                 hidden, done = self.blank_requests.get()
                 self.bubbles.blank(hidden)
-                # kompozytor potrzebuje chwili, żeby chmurki zniknęły z ekranu przed zrzutem
                 self.after(80, done.set) if hidden else done.set()
             self.canvas.itemconfigure(self.buttons[1][1], text="Wyłącz napisy" if self.reader else "Włącz napisy")
             self.after(50, self.pump)
@@ -222,7 +221,6 @@ def gui():
         def startup(self):
             paks = self.need_paks()
             self.log(f"Gra: {core.load_state().get('game_dir')}")
-            core.remove_old_pak(paks)
             if not config.SERVER_URL:
                 return self.log(f"Tryb lokalny: tłumaczenie z pliku {core.bundle_path()}")
             core.sync(self.log)
@@ -248,7 +246,6 @@ def gui():
             self.run(job)
 
         def blank(self, hidden):
-            """Wątek OCR: chowa chmurki na czas zrzutu, jeśli system nie wyklucza ich z obrazu."""
             if self.bubbles.excluded or not self.bubbles.shown:
                 return
             done = threading.Event()

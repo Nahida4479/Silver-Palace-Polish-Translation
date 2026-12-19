@@ -44,7 +44,7 @@ def build(items, out_dir):
     for table, key, crc, text in items:
         tables.setdefault(table, {})[key] = [crc, text]
     data = json.dumps({"tables": tables}, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
-    gamepak.load_bundle(data)  # ta sama walidacja co w aplikacji
+    gamepak.load_bundle(data)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / config.PAK_NAME).write_bytes(data)
     digest = hashlib.sha256(data).hexdigest()

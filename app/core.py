@@ -209,10 +209,9 @@ def game_keys():
             data = json.loads(raw)
             cache.write_bytes(raw)
         except (OSError, ValueError):
-            data = read_json(cache)  # bez internetu: ostatnio pobrane klucze
+            data = read_json(cache)
     if isinstance(data, dict):
         keys += [data.get("mainKey"), *(k.get("key") for k in data.get("dynamicKeys", []) if isinstance(k, dict))]
-    # format sprawdzany, bo klucz trafia jako argument do repak
     return [k for k in keys if isinstance(k, str) and re.fullmatch(r"0x[0-9A-Fa-f]{64}", k)]
 
 
@@ -220,15 +219,9 @@ def bundle_path():
     return state_file().parent / config.PAK_NAME
 
 
-def remove_old_pak(paks):
-    # starsze wersje programu dokładały pak do ~mods; gra go nie wczytuje, więc sprzątamy plik gry
-    (Path(paks) / "~mods" / "Spolszczenie_P.pak").unlink(missing_ok=True)
-
-
 def sync(log):
-    """Pobiera najnowszą paczkę tłumaczeń z serwera. -> True, gdy jest nowa wersja"""
     if not config.SERVER_URL:
-        return False  # tryb lokalny
+        return False
     manifest = api("GET", "/v1/manifest")
     if not valid_manifest(manifest):
         raise ValueError("Serwer zwrócił niepoprawny manifest")
@@ -260,27 +253,20 @@ def load_tables():
     return gamepak.load_bundle(bundle_path().read_bytes()) if bundle_path().is_file() else {}
 
 
-# Grupy ID w c_en (pierwsze 4 cyfry), w których są kwestie postaci: rozmowy z towarzyszami i NPC, odpowiedzi, wiadomości,
-# minigry (kawiarnia, teatrzyk 7501-7530), dedukcje. Reszta c_en to menu, przedmioty, umiejętności, poradniki i questy.
-# shortcut: lista ustalona z próbek tekstów 1.0.1.16; nowa grupa dialogów po aktualizacji gry wymaga dopisania tutaj.
 DIALOGUE_GROUPS = {"1145", "1530", "1531", "1533", "1540", "1560", "1570", "1580", "1590", "1750", "1751", "1752",
                    "1840", "1890", "1911", "1954", "1955", "1956", "1958", *map(str, range(7501, 7531))}
 
 
 def is_dialogue(table, id_, text):
-    """Fabuła (tabele rozdziałów) i kwestie postaci z grup DIALOGUE_GROUPS w c_en; bez menu, nazw i opisów."""
     if table.startswith("c_scenario"):
         return True
     if table != "c_en" or str(id_)[:4] not in DIALOGUE_GROUPS:
         return False
-    # w tych grupach są też imiona, nazwy miejsc i przyciski: bierzemy tylko zdania (min. 2 słowa, znak końca zdania)
     plain = re.sub(r"\{(Second)?Player\w*\}(\|(gender)?\([^()]*\))?|<(Second)?PlayerName>", "X", text).strip()
     return not re.search(r"[<>{}]", plain) and len(plain.split()) >= 2 and plain[-1:] in ".!?…—~\"'’”)"
 
 
 def subtitle_pairs(paks):
-    """[(angielski tekst z gry, tłumaczenie)] tylko dla dialogów (menu i reszta zostają po angielsku, mimo że są w tłumaczeniu); None zamiast tłumaczenia, gdy go jeszcze nie ma
-    (albo angielski oryginał zmienił się po aktualizacji gry), żeby było widać, że kwestia została rozpoznana."""
     tables = load_tables()
     if not tables:
         raise ValueError("Brak tłumaczenia. Zbuduj je: python -m scripts.build_pak --local (albo sprawdź internet).")

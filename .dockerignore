@@ -1,0 +1,8 @@
+**
+!common
+!server
+!server/requirements.txt
+**/__pycache__
+server/.env
+server/*.db
+server/*.db-*

@@ -1,4 +1,4 @@
-# Spolszczenie Silver Palace
+# Silver-Palace-Polish-Translation
 
 ![App](./Public/App.png)
 
@@ -16,11 +16,11 @@
 
 
 > [!NOTE]
-> Spolszczenie działa jak **napisy do fabuły**: program czyta angielski tekst z ekranu (OCR) i w miejscu kwestii postaci (fabuła, rozmowy z NPC) pokazuje czerwoną chmurkę z polskim tłumaczeniem. Menu i przyciski zostają po angielsku. **Program nie zmienia plików gry.** Gra musi działać w oknie albo w oknie bez ramki (nie w pełnym ekranie wyłącznym). To nieoficjalne spolszczenie, niezatwierdzone przez twórców gry.
+> Program czyta angielski tekst z ekranu przez OCR i w miejscu kwestii postaci pokazuje chmurkę z polskim tłumaczeniem. Menu i przyciski zostają po angielsku. **Program nie zmienia plików gry** więc nie ma ryzyka na zbanowanie konta.
 
 ## Jak to działa
 
-![Jak_to_dziala?](./Public/Jak_dziala.gif)
+![Jak_to_dziala?](./Public/dzialanie.png)
 
 # Windows
 

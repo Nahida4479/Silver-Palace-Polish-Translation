@@ -1,0 +1,15 @@
+services:
+  server:
+    image: ghcr.io/nahida4479/silver-palace-polish-translation-serwer:latest
+    build: .
+    restart: unless-stopped
+    env_file: server/.env
+    environment:
+      DB_PATH: /data/spolszczenie.db
+    ports:
+      - "8000:8000"
+    volumes:
+      - spolszczenie-data:/data
+
+volumes:
+  spolszczenie-data:

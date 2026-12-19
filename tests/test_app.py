@@ -44,14 +44,13 @@ class AppTest(unittest.TestCase):
         with mock.patch.object(core, "api", return_value=manifest), \
                 mock.patch.object(core, "download", lambda url, dest, expected: dest.write_bytes(payload)):
             self.assertTrue(core.sync(lambda _: None))
-            self.assertFalse(core.sync(lambda _: None))  # już aktualne
+            self.assertFalse(core.sync(lambda _: None))
         english = {(story, 1): "Hello", (story, 2): "Bye", (story, 3): "New", ("c_en", 5): "Menu", ("c_en", 1955100006): "This breeze feels great...",
                    ("c_en", 1010000007): "Please select your reward first.", ("c_en", 6): "Settings"}
         with mock.patch.object(gamepak, "english_texts", return_value=english), mock.patch.object(core, "game_keys", return_value=[]):
-            # 2: angielski się zmienił; z c_en tylko grupa rozmów z NPC, bez zdań z menu
             self.assertEqual(core.subtitle_pairs(Path(".")), [("Hello", "Cześć"), ("Bye", None), ("New", None), ("This breeze feels great...", "Ten wiatr jest cudowny...")])
             build, missing = core.find_missing(Path("."))
-        self.assertEqual(sorted(m["key"] for m in missing), ["2", "3", "6"])  # na serwer idzie wszystko, także menu
+        self.assertEqual(sorted(m["key"] for m in missing), ["2", "3", "6"])
 
     def test_sync_rejects_bad_bundle(self):
         payload = b'{"tables": {"../x": {}}}'

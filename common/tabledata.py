@@ -1,4 +1,3 @@
-# Pliki TableData/Binary/Client/*.data: protobuf {1: schemat .proto (tekst), 2: tablica {1: element {1: ID, 2: TransInfo}}}
 
 
 def varint(data, pos):
@@ -31,7 +30,6 @@ def fields(data):
 
 
 def read(data):
-    """bytes -> (schemat, [(ID, tekst albo None)])"""
     top = dict(fields(data))
     if not isinstance(top.get(1), bytes) or not isinstance(top.get(2), bytes):
         raise ValueError("To nie jest plik TableData .data")

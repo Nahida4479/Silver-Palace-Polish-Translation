@@ -18,7 +18,6 @@ def main():
         sys.exit("Nie znaleziono gry, podaj --game <folder gry>.")
     rows = []
     texts = gamepak.english_texts(paks, core.game_keys())
-    # wszystkie teksty gry; kolejność do tłumaczenia ustala scripts.translate.story_first
     for table, id_ in sorted(texts, key=lambda k: (not k[0].startswith("c_scenario"), k)):
         text = texts[(table, id_)]
         crc = gamepak.source_crc(text)

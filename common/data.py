@@ -34,7 +34,6 @@ def write_csv(path, rows, fields):
 
 
 def append_csv(path, rows, fields):
-    """Dopisuje wiersze na koniec pliku (nagłówek tylko do nowego/pustego). Przy powtórzonym kluczu liczy się ostatni wiersz."""
     path = Path(path)
     new = not path.is_file() or path.stat().st_size == 0
     with path.open("a", newline="", encoding="utf-8") as f:

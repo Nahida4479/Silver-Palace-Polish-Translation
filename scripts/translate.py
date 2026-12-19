@@ -34,14 +34,11 @@ def import_manual(en_rows, pl_rows, manual_rows):
 
 
 def story_first(row):
-    """Kolejność tłumaczenia: fabuła rozdział po rozdziale, potem rozmowy z NPC, potem reszta gry (menu, questy, przedmioty...)."""
     story = row["namespace"].startswith("c_scenario")
     return not story, not core.is_dialogue(row["namespace"], row["key"], row["source"]), row["namespace"], int(row["key"]) if row["key"].isdigit() else 0
 
 
 def split_parts(en_rows, pl_rows, n):
-    """Nieprzetłumaczone teksty -> n list o podobnej liczbie znaków (unikalnych), w kolejności story_first.
-    Wszystkie wiersze z tym samym angielskim tekstem trafiają do jednej części, żeby DeepL nie płacił za nie dwa razy."""
     done = {(r["namespace"], r["key"]): r["hash"] for r in pl_rows}
     known = {r["source"] for r in en_rows if done.get((r["namespace"], r["key"])) == r["hash"]}
     groups = {}
@@ -60,7 +57,6 @@ def split_parts(en_rows, pl_rows, n):
 
 
 def eta(started, done, total, now=None):
-    """'minęło 0:12:03, zostało ok. 3:41:00, koniec ok. 23:14' (tempo liczone z dotychczasowej pracy)."""
     now = now or time.time()
     elapsed = now - started
     left = elapsed / done * (total - done) if done else 0
@@ -69,13 +65,11 @@ def eta(started, done, total, now=None):
 
 
 def short_id(row):
-    """Krótki identyfikator do pliku: hash (64 znaki) liczyłby się do limitu znaków tłumacza. c_scenario_chapter001_en/5 -> 001-5"""
     m = re.fullmatch(r"c_scenario_chapter(\d+)_en", row["namespace"])
     return f"{m[1] if m else row['namespace'][2:-3]}-{row['key']}"
 
 
 def export(en_rows, pl_rows, max_chars, out, txt=False):
-    """Nieprzetłumaczone teksty -> czesc_N.docx (tabela: id, tekst) do tłumaczenia dokumentów. Fabuła pierwsza."""
     import docx
     done = {(r["namespace"], r["key"]): r["hash"] for r in pl_rows}
     todo = [r for r in en_rows if done.get((r["namespace"], r["key"])) != r["hash"]]
@@ -89,10 +83,10 @@ def export(en_rows, pl_rows, max_chars, out, txt=False):
         chunks[-1].append(row)
         chars += size
     out.mkdir(parents=True, exist_ok=True)
-    for old in out.glob("czesc_*"):  # stare pliki (docx i txt)
+    for old in out.glob("czesc_*"):
         old.unlink()
     for n, chunk in enumerate(filter(None, chunks), 1):
-        if txt:  # blok: linia #id#, potem tekst (może mieć kilka linii), pusta linia
+        if txt:
             name = out / f"czesc_{n:02}.txt"
             name.write_text("".join(f"#{short_id(r)}#\n{r['source']}\n\n" for r in chunk), encoding="utf-8")
             print(f"{name}: {len(chunk)} tekstów, {sum(len(r['source']) for r in chunk)} znaków")
@@ -108,9 +102,6 @@ def export(en_rows, pl_rows, max_chars, out, txt=False):
 
 
 def read_manual(path, en_rows):
-    """CSV (hash, text) albo przetłumaczony .docx z --export: tabela, kolumna 1 = id, 2 = tekst.
-    shortcut: id wskazuje wiersz po tabeli i ID, nie po treści; jeśli angielski tekst zmienił się między eksportem
-    a importem, tłumaczenie trafi do nowego tekstu (sprawdzane są tylko znaczniki)."""
     if path.suffix.lower() == ".txt":
         by_id = {short_id(r): r["hash"] for r in en_rows}
         rows = []
@@ -129,7 +120,7 @@ def read_manual(path, en_rows):
             if code in by_id:
                 rows.append({"hash": by_id[code], "text": cells[1].text})
             elif code:
-                rows.append({"hash": code, "text": ""})  # nieznany id: import_manual go zgłosi
+                rows.append({"hash": code, "text": ""})
     return rows
 
 
@@ -177,15 +168,16 @@ def main():
         return create_glossary(api_key, args.glossary)
 
     done = {(r["namespace"], r["key"]): r for r in read_csv(args.pl)}
-    base = set(done)  # co było w --pl na starcie; z --out do pliku trafia tylko reszta
+    base = set(done)
     if args.out and args.out.is_file():
-        done.update({(r["namespace"], r["key"]): r for r in read_csv(args.out)})  # wznowienie przerwanej pracy
+        done.update({(r["namespace"], r["key"]): r for r in read_csv(args.out)})
 
     def save():
-        # z --out tylko nowe wiersze (te, których nie było w --pl na starcie)
         write_csv(args.out or args.pl, [r for k, r in done.items() if not args.out or k not in base], PL_FIELDS)
 
     en_rows = read_csv(args.en)
+    if args.dialogue_only:
+        en_rows = [r for r in en_rows if core.is_dialogue(r["namespace"], r["key"], r["source"])]
 
     def show(en, pl):
         print(f"\nEN: {en}\nPL: {pl}", flush=True)
@@ -199,11 +191,14 @@ def main():
         translate_batch = lambda texts: deepl.translate(api_key, texts, os.environ.get("DEEPL_GLOSSARY_ID", ""))
 
     lock = threading.Lock()
+    finished = [0]
 
     def on_translated(en, pl):
-        """Ollama: każde tłumaczenie od razu na ekran i na koniec pliku, żeby awaria nie kasowała pracy."""
         show(en, pl)
         with lock:
+            finished[0] += 1
+            if finished[0] % 25 == 0:
+                print(f"--- {finished[0]}/{len(todo)} zapisano. {eta(started, finished[0], len(todo))}", flush=True)
             rows = []
             for twin in twins.get(en, []):
                 old = done.get((twin["namespace"], twin["key"]))
@@ -216,7 +211,6 @@ def main():
         old = done.get((row["namespace"], row["key"]))
         return old and old["hash"] == row["hash"]
 
-    # ten sam angielski tekst bywa w kilku tabelach (rozdział i rozmowa z NPC): do DeepL idzie raz
     twins, known = {}, {}
     for row in en_rows:
         twins.setdefault(row["source"], []).append(row)
@@ -245,9 +239,8 @@ def main():
     translated = review = 0
     started = time.time()
     try:
-        # porcjami z zapisem po każdej, żeby limit DeepL albo przerwanie nie kasowały gotowej pracy
-        for start in range(0, len(todo), 16 * args.workers if args.ollama else deepl.BATCH):
-            batch = todo[start:start + (16 * args.workers if args.ollama else deepl.BATCH)]
+        for start in range(0, len(todo), len(todo) if args.ollama else deepl.BATCH):
+            batch = todo[start:start + (len(todo) if args.ollama else deepl.BATCH)]
             for row, text in zip(batch, translate_batch([r["source"] for r in batch])):
                 if text is None:
                     review += 1
@@ -258,16 +251,16 @@ def main():
                     if not old or old["hash"] != twin["hash"]:
                         done[(twin["namespace"], twin["key"])] = {**twin, "text": text}
                 translated += 1
-                if not args.ollama:  # ollama pokazuje każdy tekst od razu po przetłumaczeniu
+                if not args.ollama:
                     show(row["source"], text)
-            if not args.ollama:  # ollama zapisuje na bieżąco (on_translated)
+            if not args.ollama:
                 save()
             print(f"--- {start + len(batch)}/{len(todo)} ({batch[-1]['namespace']}) zapisano. {eta(started, start + len(batch), len(todo))}", flush=True)
     except deepl.QuotaExceeded:
         print("\nWyczerpany miesięczny limit DeepL, zapisane do tego miejsca. Uruchom ponownie w nowym miesiącu.")
     finally:
         if args.ollama:
-            save()  # porządkuje plik: bez powtórzeń, posortowany
+            save()
     print(f"\nPrzetłumaczono {translated}, z gotowych tłumaczeń {reused}, do ręcznego sprawdzenia {review}")
 
 

@@ -20,7 +20,7 @@ def main():
             "--name", "Spolszczenie",
             "--paths", str(ROOT),
             "--hidden-import", "PIL._tkinter_finder",
-            "--collect-data", "rapidocr",  # modele OCR i konfiguracja
+            "--collect-data", "rapidocr",
             *extra,
             "--add-binary", f"{repak}{os.pathsep}.",
             "--distpath", str(ROOT / "dist" / target),
