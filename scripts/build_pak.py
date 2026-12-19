@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -58,6 +59,7 @@ def main():
     parser.add_argument("--pending", type=Path, help="JSON z GET /v1/pending do dopisania do pl.csv")
     parser.add_argument("--version", type=int, help="numer wydania, zapisuje dist/ack.json")
     parser.add_argument("--out", type=Path, default=Path("dist"))
+    parser.add_argument("--local", action="store_true", help="skopiuj paczkę do aplikacji na tym komputerze (test bez serwera)")
     args = parser.parse_args()
 
     pl_rows, hashes = read_csv(args.pl), []
@@ -69,6 +71,10 @@ def main():
         sys.exit("Brak tłumaczeń w pl.csv")
     digest = build(items, args.out)
     print(f"{config.PAK_NAME}: {len(items)} tekstów, sha256 {digest}")
+    if args.local:
+        from app import core
+        shutil.copyfile(args.out / config.PAK_NAME, core.bundle_path())
+        print(f"Skopiowano do {core.bundle_path()}: włącz napisy w aplikacji od nowa")
     if args.version:
         url = f"{config.RELEASE_PREFIX}v{args.version}/{config.PAK_NAME}"
         ack = {"hashes": hashes, "version": args.version, "sha256": digest, "url": url}

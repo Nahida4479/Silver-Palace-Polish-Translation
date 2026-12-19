@@ -7,7 +7,7 @@ import urllib.error
 import webbrowser
 
 from app import core, subtitles
-from common import gamepak
+from common import config, gamepak
 
 DISCORD_URL = "https://discord.gg/9BDzgDbRa6"
 DISCLAIMER = (
@@ -97,6 +97,7 @@ def gui():
             self.photo = None
             self.reader = None
             self.found = queue.Queue()
+            self.reported = set()  # nieprzetłumaczone kwestie już zgłoszone w oknie
             self.blank_requests = queue.Queue()
 
             c = self.canvas = tk.Canvas(self, highlightthickness=0, bd=0, bg=theme.color_at(0, 1))
@@ -184,7 +185,12 @@ def gui():
             while not self.found.empty():
                 found = self.found.get()
             if found is not None:
-                self.bubbles.show(found if self.reader else [])
+                found = found if self.reader else []
+                self.bubbles.show([f for f in found if not f[0].startswith(subtitles.MISSING)])
+                for text, _, _ in found:
+                    if text.startswith(subtitles.MISSING) and text not in self.reported:
+                        self.reported.add(text)
+                        self.log(f"Rozpoznano kwestię, ale nie ma jeszcze tłumaczenia: {text[1:61]}...")
             while not self.blank_requests.empty():
                 hidden, done = self.blank_requests.get()
                 self.bubbles.blank(hidden)
@@ -217,6 +223,8 @@ def gui():
             paks = self.need_paks()
             self.log(f"Gra: {core.load_state().get('game_dir')}")
             core.remove_old_pak(paks)
+            if not config.SERVER_URL:
+                return self.log(f"Tryb lokalny: tłumaczenie z pliku {core.bundle_path()}")
             core.sync(self.log)
             if gamepak.repak_path():
                 core.submit_missing(paks, self.log)
@@ -231,11 +239,11 @@ def gui():
             def job():
                 self.log("Przygotowuję napisy (czytam angielskie teksty fabuły z plików gry)...")
                 matcher = subtitles.Matcher(core.subtitle_pairs(self.need_paks()))
-                if not len(matcher):
+                if not matcher.translated:
                     raise ValueError("Brak przetłumaczonych tekstów fabuły dla tej wersji gry.")
                 self.reader = subtitles.Reader(matcher, self.found.put, self.subtitles_failed, self.blank)
                 self.reader.start()
-                self.log(f"Napisy włączone ({len(matcher)} tekstów fabuły). Gra musi działać w oknie albo w oknie bez ramki.")
+                self.log(f"Napisy włączone ({matcher.translated} przetłumaczonych kwestii z {len(matcher)}). Gra musi działać w oknie albo w oknie bez ramki.")
 
             self.run(job)
 

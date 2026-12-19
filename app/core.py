@@ -227,6 +227,8 @@ def remove_old_pak(paks):
 
 def sync(log):
     """Pobiera najnowszą paczkę tłumaczeń z serwera. -> True, gdy jest nowa wersja"""
+    if not config.SERVER_URL:
+        return False  # tryb lokalny
     manifest = api("GET", "/v1/manifest")
     if not valid_manifest(manifest):
         raise ValueError("Serwer zwrócił niepoprawny manifest")
@@ -258,26 +260,36 @@ def load_tables():
     return gamepak.load_bundle(bundle_path().read_bytes()) if bundle_path().is_file() else {}
 
 
-def is_dialogue(table, text):
-    """Fabuła (tabele rozdziałów) i to, co mówią NPC: w c_en dialogi są wymieszane z menu, więc bierzemy tylko zdania."""
+# Grupy ID w c_en (pierwsze 4 cyfry), w których są kwestie postaci: rozmowy z towarzyszami i NPC, odpowiedzi, wiadomości,
+# minigry (kawiarnia, teatrzyk 7501-7530), dedukcje. Reszta c_en to menu, przedmioty, umiejętności, poradniki i questy.
+# shortcut: lista ustalona z próbek tekstów 1.0.1.16; nowa grupa dialogów po aktualizacji gry wymaga dopisania tutaj.
+DIALOGUE_GROUPS = {"1145", "1530", "1531", "1533", "1540", "1560", "1570", "1580", "1590", "1750", "1751", "1752",
+                   "1840", "1890", "1911", "1954", "1955", "1956", "1958", *map(str, range(7501, 7531))}
+
+
+def is_dialogue(table, id_, text):
+    """Fabuła (tabele rozdziałów) i kwestie postaci z grup DIALOGUE_GROUPS w c_en; bez menu, nazw i opisów."""
     if table.startswith("c_scenario"):
         return True
-    # opisy umiejętności i przedmiotów mają znaczniki, liczby albo zmienne; kwestie postaci co najwyżej imię gracza
+    if table != "c_en" or str(id_)[:4] not in DIALOGUE_GROUPS:
+        return False
+    # w tych grupach są też imiona, nazwy miejsc i przyciski: bierzemy tylko zdania (min. 2 słowa, znak końca zdania)
     plain = re.sub(r"\{(Second)?Player\w*\}(\|(gender)?\([^()]*\))?|<(Second)?PlayerName>", "X", text).strip()
-    return (table == "c_en" and not re.search(r"[<>{}\d◆]", plain)
-            and len(plain.split()) >= 4 and plain[-1:] in ".!?…\"'’”)")
+    return not re.search(r"[<>{}]", plain) and len(plain.split()) >= 2 and plain[-1:] in ".!?…—~\"'’”)"
 
 
 def subtitle_pairs(paks):
-    """[(angielski tekst z gry, tłumaczenie)] dla dialogów, których angielski oryginał się nie zmienił."""
+    """[(angielski tekst z gry, tłumaczenie)] tylko dla dialogów (menu i reszta zostają po angielsku, mimo że są w tłumaczeniu); None zamiast tłumaczenia, gdy go jeszcze nie ma
+    (albo angielski oryginał zmienił się po aktualizacji gry), żeby było widać, że kwestia została rozpoznana."""
     tables = load_tables()
     if not tables:
-        raise ValueError("Brak pobranego tłumaczenia. Sprawdź połączenie z internetem.")
+        raise ValueError("Brak tłumaczenia. Zbuduj je: python -m scripts.build_pak --local (albo sprawdź internet).")
     pairs = []
     for (table, id_), text in gamepak.english_texts(paks, game_keys()).items():
-        entry = tables.get(table, {}).get(str(id_)) if is_dialogue(table, text) else None
-        if entry and entry[0] == gamepak.source_crc(text):
-            pairs.append((text, entry[1]))
+        if not is_dialogue(table, id_, text):
+            continue
+        entry = tables.get(table, {}).get(str(id_))
+        pairs.append((text, entry[1] if entry and entry[0] == gamepak.source_crc(text) else None))
     return pairs
 
 
@@ -293,8 +305,8 @@ def find_missing(paks):
     for (table, id_), text in gamepak.english_texts(paks, game_keys()).items():
         crc = gamepak.source_crc(text)
         entry = tables.get(table, {}).get(str(id_))
-        if (entry and entry[0] == crc) or len(text) > config.MAX_SOURCE_CHARS or not is_dialogue(table, text):
-            continue  # tłumaczymy tylko to, co pokazują napisy
+        if (entry and entry[0] == crc) or len(text) > config.MAX_SOURCE_CHARS:
+            continue
         missing.append({"hash": string_hash(table, str(id_), crc, text), "namespace": table, "key": str(id_), "source_crc": crc, "source": text})
     return game_build(paks), missing
 
@@ -310,6 +322,8 @@ def take_batch(items):
 
 
 def submit_missing(paks, log):
+    if not config.SERVER_URL:
+        return log("Tryb lokalny (bez serwera): nowe teksty tłumaczysz przez python -m scripts.translate.")
     state = load_state()
     wait = SUBMIT_COOLDOWN - (time.time() - state.get("last_submit", 0))
     if wait > 0:
@@ -336,6 +350,8 @@ def submit_missing(paks, log):
 
 
 def poll(log):
+    if not config.SERVER_URL:
+        return False
     state = load_state()
     pending = state.get("pending", [])
     if not pending or time.time() < state.get("next_poll", 0):

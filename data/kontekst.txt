@@ -1,0 +1,7 @@
+Kontekst gry Silver Palace (dopisuj własne fakty, każda linia to jedna zasada):
+- Gracz to Detective (Detektyw), jego płeć wybiera gracz. Gdy tekst ma znacznik płci (np. <Gender M={she} F={he}>), zostaw go bez zmian. Gdy płci nie widać, używaj form bez płci albo "Detektyw".
+- Detektyw ma rodzeństwo bliźniacze: Munin to siostra (starsza), Hugin to brat (młodszy). Gdy tekst mówi o Munin, używaj żeńskich form (siostra, ona, zrobiła). Gdy o Hugin, męskich (brat, on, zrobił).
+- Angielskie "their sibling" / "they" o jednej osobie to najczęściej jedna postać, nie grupa: wybierz formę rodzaju właściwą dla tej postaci (z imienia lub kontekstu), zamiast liczby mnogiej. Jeśli rodzaju nie da się ustalić, użyj "rodzeństwo" albo zdania bez rodzaju.
+- Gdy tekst wyraźnie mówi o grupie (they, the nobles, the guards), używaj liczby mnogiej.
+- Tytuły z Evermore, Reactor, Order of the Tide, UMI (United Mining Industry): nazwy własne, zostaw po angielsku.
+- Red Rose, Cinderella (Ashley), Munin, Hugin to imiona postaci: nie tłumacz i nie zmieniaj.

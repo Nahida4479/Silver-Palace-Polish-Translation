@@ -14,6 +14,20 @@ from common import config, gamepak
 
 
 class AppTest(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(config, "SERVER_URL", "https://serwer.test")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_local_mode_skips_server(self):
+        messages = []
+        with mock.patch.object(config, "SERVER_URL", ""), mock.patch.object(core, "api") as api:
+            self.assertFalse(core.sync(messages.append))
+            self.assertFalse(core.poll(messages.append))
+            core.submit_missing(Path("."), messages.append)
+        api.assert_not_called()
+        self.assertIn("Tryb lokalny", messages[-1])
+
     def test_manifest_validation(self):
         good = {"version": 3, "sha256": "a" * 64, "url": f"{config.RELEASE_PREFIX}v3/{config.PAK_NAME}"}
         self.assertTrue(core.valid_manifest(good))
@@ -23,19 +37,21 @@ class AppTest(unittest.TestCase):
     def test_sync_and_subtitle_pairs(self):
         story = "c_scenario_chapter001_en"
         tables = {story: {"1": [gamepak.source_crc("Hello"), "Cześć"], "2": [gamepak.source_crc("Old bye"), "Pa"]},
-                  "c_en": {"5": [gamepak.source_crc("Menu"), "Menu PL"], "6": [gamepak.source_crc("This breeze feels great..."), "Ten wiatr jest cudowny..."]}}
+                  "c_en": {"5": [gamepak.source_crc("Menu"), "Menu PL"], "1955100006": [gamepak.source_crc("This breeze feels great..."), "Ten wiatr jest cudowny..."],
+                           "1010000007": [gamepak.source_crc("Please select your reward first."), "Najpierw wybierz nagrodę."]}}
         payload = json.dumps({"tables": tables}).encode()
         manifest = {"version": 1, "sha256": hashlib.sha256(payload).hexdigest(), "url": f"{config.RELEASE_PREFIX}v1/{config.PAK_NAME}"}
         with mock.patch.object(core, "api", return_value=manifest), \
                 mock.patch.object(core, "download", lambda url, dest, expected: dest.write_bytes(payload)):
             self.assertTrue(core.sync(lambda _: None))
             self.assertFalse(core.sync(lambda _: None))  # już aktualne
-        english = {(story, 1): "Hello", (story, 2): "Bye", (story, 3): "New", ("c_en", 5): "Menu", ("c_en", 6): "This breeze feels great..."}
+        english = {(story, 1): "Hello", (story, 2): "Bye", (story, 3): "New", ("c_en", 5): "Menu", ("c_en", 1955100006): "This breeze feels great...",
+                   ("c_en", 1010000007): "Please select your reward first.", ("c_en", 6): "Settings"}
         with mock.patch.object(gamepak, "english_texts", return_value=english), mock.patch.object(core, "game_keys", return_value=[]):
-            # 2: angielski się zmienił; z c_en tylko zdanie mówione, bez menu
-            self.assertEqual(core.subtitle_pairs(Path(".")), [("Hello", "Cześć"), ("This breeze feels great...", "Ten wiatr jest cudowny...")])
+            # 2: angielski się zmienił; z c_en tylko grupa rozmów z NPC, bez zdań z menu
+            self.assertEqual(core.subtitle_pairs(Path(".")), [("Hello", "Cześć"), ("Bye", None), ("New", None), ("This breeze feels great...", "Ten wiatr jest cudowny...")])
             build, missing = core.find_missing(Path("."))
-        self.assertEqual(sorted(m["key"] for m in missing), ["2", "3"])
+        self.assertEqual(sorted(m["key"] for m in missing), ["2", "3", "6"])  # na serwer idzie wszystko, także menu
 
     def test_sync_rejects_bad_bundle(self):
         payload = b'{"tables": {"../x": {}}}'

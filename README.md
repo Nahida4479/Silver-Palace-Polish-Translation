@@ -49,7 +49,7 @@ Od wersji 1.0.1.16 gra wczytuje teksty tylko z paków ze swojej sprawdzanej list
 2. Po kliknięciu **Włącz napisy** aplikacja czyta angielskie teksty z plików gry (tylko odczyt, tabele `SilverPalace/Content/TableData/Binary/Client/c_*_en.data`) i bierze z nich dialogi: całe tabele fabuły `c_scenario_*` oraz zdania mówione z `c_en` (rozmowy z NPC; bez znaczników, liczb i zmiennych innych niż imię gracza, min. 4 słowa). Teksty, których angielski oryginał zmienił się po aktualizacji gry, są pomijane.
 3. Co ~0,8 s robi zrzut ekranu, rozpoznaje tekst ([RapidOCR](https://github.com/RapidAI/RapidOCR), lokalnie, bez wysyłania obrazu) i dopasowuje wiersze do dialogów (także kwestie w kilku wierszach i z drobnymi błędami OCR; jednowyrazowe kwestie są pomijane, żeby nie myliły się z przyciskami).
 4. W miejscu angielskiej kwestii pojawia się czerwona chmurka z tłumaczeniem. Na Windows chmurka jest niewidoczna dla zrzutu ekranu (OCR widzi grę pod nią), a kliknięcia przechodzą do gry. Na Linuksie chmurka chowa się na chwilę na czas zrzutu, więc może lekko migać.
-5. **Wyślij nowe teksty** wysyła na serwer tylko nieprzetłumaczone dialogi.
+5. **Wyślij nowe teksty** wysyła na serwer wszystkie nieprzetłumaczone teksty gry (nie tylko dialogi). Napisy nadal pokazują tylko dialogi, menu i reszta zostają po angielsku.
 
 Klucze AES do odczytu paków aplikacja pobiera z [silverpalace-keys](https://github.com/formagGinoo/silverpalace-keys) i zapamiętuje lokalnie. Gra musi mieć język tekstu ustawiony na **English**.
 
@@ -59,19 +59,29 @@ Klucze AES do odczytu paków aplikacja pobiera z [silverpalace-keys](https://git
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
 python -m scripts.get_repak
-python -m scripts.extract                               # dialogi z gry -> data/en.csv (gra wykrywana automatycznie albo --game)
-DEEPL_API_KEY=... python -m scripts.translate           # -> data/pl.csv (fabuła najpierw; zapis co 50 tekstów, przy wyczerpanym limicie zatrzymuje się i zachowuje postęp)
+python -m scripts.extract                               # wszystkie teksty z gry -> data/en.csv (gra wykrywana automatycznie albo --game)
+DEEPL_API_KEY=... python -m scripts.translate           # -> data/pl.csv (fabuła, potem rozmowy NPC, potem reszta gry; po aktualizacji gry tylko nowe lub zmienione teksty; zapis co 50 tekstów, przy wyczerpanym limicie zatrzymuje się i zachowuje postęp)
 python -m scripts.build_pak                             # -> dist/Spolszczenie.json
+python -m scripts.build_pak --local                     # jw. + kopia do aplikacji na tym komputerze (test bez serwera)
+```
+
+Lokalnie przez Ollamę (bez klucza i limitu znaków, z `data/glossary.csv`; zapis co 20 tekstów, można przerwać i wznowić):
+
+```bash
+python -m scripts.translate --ollama MODEL                 # np. SpeakLeash/bielik-11b-v2.3-instruct:Q5_K_M
 ```
 
 Bez klucza API (tłumaczenie dokumentów .docx, np. Google Tłumacz albo DeepL):
 
 ```bash
-python -m scripts.translate --export                                    # nieprzetłumaczone dialogi -> data/do_tlumaczenia/czesc_01.docx... (maks. 90 000 znaków na plik, zmień: --export 50000)
+python -m scripts.translate --export                                    # nieprzetłumaczone teksty (nowe lub zmienione) -> data/do_tlumaczenia/czesc_01.docx... (maks. 90 000 znaków na plik, zmień: --export 50000)
+python -m scripts.translate --export --txt                              # to samo jako .txt (gdy tłumacz nie przyjmuje .docx; blok: linia #id#, potem tekst)
 python -m scripts.translate --import "data/do_tlumaczenia/czesc_01 pl.docx"  # przetłumaczony plik -> data/pl.csv
 ```
 
 Plik to tabela: kolumna 1 to krótki id (`001-20010001` = rozdział 001, ID tekstu; nie zmieniaj), 2 to tekst. Import pomija wiersze, w których tłumaczenie zgubiło znaczniki (`{PlayerName}`, `{0}`, `<...>`, nowe linie).
+
+Bez zmiennej `SPOLSZCZENIE_SERVER` aplikacja działa w trybie lokalnym: nie łączy się z serwerem i używa paczki z `build_pak --local`.
 
 `SPOLSZCZENIE_KEYS=/ścieżka/keys.json` pozwala użyć lokalnego pliku z kluczami zamiast pobierania.
 

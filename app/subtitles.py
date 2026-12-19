@@ -5,13 +5,16 @@ import threading
 
 from app.theme import rounded
 
-INTERVAL = 0.8  # s między zrzutami
+INTERVAL = 1.0  # s między zrzutami (co najmniej; przy wolnym komputerze dłużej, żeby nie zabierać mocy grze)
+OCR_THREADS = 2  # domyślnie onnxruntime bierze wszystkie rdzenie i gra zaczyna lagować
+STILL = 4  # próg zmiany obrazu (0-255): poniżej OCR jest pomijany, bo napisy na ekranie się nie zmieniły
 MAX_JOIN = 4  # dialog bywa w kilku wierszach
 RED, BORDER, TEXT = "#a3122a", "#ff5c77", "#ffffff"
 KEY = "#010203"  # kolor przezroczysty (Windows): zaokrąglone rogi chmurki
 VARIANT = re.compile(r'<InputTypeOnly Type="Keyboard">(.*?)</InputTypeOnly>', re.S)
 GENDER = re.compile(r"\{[^{}]*\}\|(?:gender)?\(([^,()]*),[^()]*\)")
 TAG = re.compile(r"<[^<>]*>")
+SPEAKER = re.compile(r"[^:|]{1,30}\|[^:|]{1,40}:\s*")  # "Imię | Rola: " przed kwestią w dialogach gry
 PLACEHOLDER = re.compile(r"\{[^{}]*\}")
 
 
@@ -29,15 +32,20 @@ def key(text):
     return re.sub(r"[\W_]+", "", text.lower())
 
 
+MISSING = "\0"  # początek wyniku dla kwestii rozpoznanej, ale jeszcze nieprzetłumaczonej (dalej: angielski tekst)
+
+
 class Matcher:
     def __init__(self, pairs):
-        """pairs: [(angielski tekst z gry, tłumaczenie)]"""
+        """pairs: [(angielski tekst z gry, tłumaczenie albo None, gdy jeszcze go nie ma)]"""
         self.exact = {}
-        for en, pl in sorted(pairs, key=lambda pair: "{" in pair[0]):  # ten sam tekst bez zmiennych ma pierwszeństwo
+        # tłumaczenie ma pierwszeństwo przed brakiem, a tekst bez zmiennych przed tym samym ze zmiennymi
+        for en, pl in sorted(pairs, key=lambda pair: (pair[1] is None, "{" in pair[0])):
             k = key(clean(en))
             if len(clean(en).split()) >= 2 and len(k) >= 3:  # jedno słowo ("Confirm.") myliłoby się z przyciskami
-                self.exact.setdefault(k, clean(pl))
+                self.exact.setdefault(k, clean(pl) if pl is not None else MISSING + clean(en))
         self.long = [k for k in self.exact if len(k) >= 8]  # krótkich nie zgadujemy: za dużo pomyłek
+        self.translated = sum(not v.startswith(MISSING) for v in self.exact.values())
 
     def __len__(self):
         return len(self.exact)
@@ -90,7 +98,13 @@ class Reader(threading.Thread):
         found = []
         for box, text in zip(result.boxes if result.boxes is not None else [], result.txts or []):
             xs, ys = [float(p[0]) for p in box], [float(p[1]) for p in box]
-            found.append((round(min(ys) / 12), min(xs), text, (min(xs), min(ys), max(xs), max(ys))))
+            x1, x2 = min(xs), max(xs)
+            speaker = SPEAKER.match(text)
+            if speaker and len(text) > speaker.end():
+                # "Lorin | Chief Inspector: tekst": imię zostaje widoczne, chmurka zaczyna się przy tekście
+                x1 += (x2 - x1) * speaker.end() / len(text)
+                text = text[speaker.end():]
+            found.append((round(min(ys) / 12), min(xs), text, (x1, min(ys), x2, max(ys))))
         return [(text, box) for _, _, text, box in sorted(found)]
 
     def grab(self):
@@ -103,16 +117,49 @@ class Reader(threading.Thread):
             if self.blank:
                 self.blank(False)
 
+    @staticmethod
+    def thumb(image):
+        """Pomniejszony obraz w szarości, do taniego sprawdzenia, czy coś się zmieniło."""
+        import numpy as np
+        w, h = image.size
+        return np.asarray(image.convert("L").resize((max(16, w // 8 // 16 * 16), max(16, h // 8 // 16 * 16))), dtype=np.int16)
+
+    @staticmethod
+    def changed(old, new):
+        """Czy któryś blok 16x16 miniatury zmienił się wyraźnie (nowa kwestia), a nie tylko lekko (animacja postaci)."""
+        if old is None or old.shape != new.shape:
+            return True
+        diff = abs(new - old)
+        h, w = diff.shape
+        return diff.reshape(h // 16, 16, w // 16, 16).mean(axis=(1, 3)).max() >= STILL
+
     def run(self):
         try:
+            import time
             import numpy as np
             from rapidocr import RapidOCR
-            engine = RapidOCR()
+            engine = RapidOCR(params={"EngineConfig.onnxruntime.intra_op_num_threads": OCR_THREADS,
+                                      "EngineConfig.onnxruntime.inter_op_num_threads": 1})
+            last, failures = None, 0
             while not self.stopped.is_set():
-                result = engine(np.asarray(self.grab().convert("RGB")))
-                if not self.stopped.is_set():
-                    self.on_text(self.matcher.translate(self.lines(result)))
-                self.stopped.wait(INTERVAL)
+                start = time.monotonic()
+                try:
+                    image = self.grab()
+                    failures = 0
+                except OSError:
+                    failures += 1  # pojedynczy nieudany zrzut (np. zajęty program do zrzutów) to nie powód do zatrzymania
+                    if failures >= 5:
+                        raise
+                    self.stopped.wait(2)
+                    continue
+                small = self.thumb(image)
+                if self.changed(last, small):
+                    result = engine(np.asarray(image.convert("RGB")))
+                    if not self.stopped.is_set():
+                        self.on_text(self.matcher.translate(self.lines(result)))
+                last = small
+                # najwyżej ~1/3 czasu na pracę, reszta dla gry
+                self.stopped.wait(max(INTERVAL, 2 * (time.monotonic() - start)))
         except Exception as error:  # błąd w wątku: pokazujemy go w oknie programu
             self.on_error(error)
 

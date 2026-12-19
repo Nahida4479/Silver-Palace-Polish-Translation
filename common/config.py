@@ -2,7 +2,8 @@ import os
 
 REPO = "Nahida4479/Silver-Palace-Polish-Translation"
 RELEASE_PREFIX = f"https://github.com/{REPO}/releases/download/"
-SERVER_URL = os.environ.get("SPOLSZCZENIE_SERVER", "https://spolszczenie.example.com").rstrip("/")
+# pusty = tryb lokalny: bez serwera, aplikacja używa paczki z `python -m scripts.build_pak --local`
+SERVER_URL = os.environ.get("SPOLSZCZENIE_SERVER", "").rstrip("/")
 
 # Paczka tłumaczeń z serwera (JSON); aplikacja pokazuje je jako napisy OCR nad grą
 PAK_NAME = "Spolszczenie.json"

@@ -63,6 +63,19 @@ class SubtitlesTest(unittest.TestCase):
         self.assertEqual(clean("Hi {PlayerGender}|gender(Sir,Madam), <Highlight>{0}</> left"), "Hi Sir, … left")
         self.assertEqual(clean("Knowing {PlayerGender}|(her,him), I know"), "Knowing her, I know")
 
+    def test_reader_skips_still_frames(self):
+        import numpy as np
+        from PIL import Image, ImageDraw
+        from app.subtitles import Reader
+        rng = np.random.default_rng(0)
+        base = Image.fromarray(rng.integers(40, 200, (540, 960, 3), dtype=np.uint8))
+        noisy = Image.fromarray(np.clip(np.asarray(base, dtype=np.int16) + rng.integers(-3, 4, (540, 960, 3)), 0, 255).astype(np.uint8))
+        text = base.copy()
+        ImageDraw.Draw(text).text((300, 450), "A new line of dialogue appears here", fill="white", font_size=28)
+        self.assertFalse(Reader.changed(Reader.thumb(base), Reader.thumb(noisy)))  # drobne drgania obrazu: bez OCR
+        self.assertTrue(Reader.changed(Reader.thumb(base), Reader.thumb(text)))  # nowa kwestia: OCR
+        self.assertTrue(Reader.changed(None, Reader.thumb(base)))
+
     def test_matcher(self):
         from app.subtitles import Matcher
         m = Matcher([("Server Selection", "Wybór serwera"), ("OK", "OK"), ("Confirm.", "Potwierdź."), ("You found the hidden key in the old library.", "Znalazłeś ukryty klucz w starej bibliotece.")])
@@ -72,6 +85,8 @@ class SubtitlesTest(unittest.TestCase):
         two = m.translate([("You found the hidden", (10, 100, 300, 130)), ("key in the old library.", (12, 135, 280, 165))])
         self.assertEqual(two, [("Znalazłeś ukryty klucz w starej bibliotece.", (10, 100, 300, 165), 30)])  # chmurka na oba wiersze
         self.assertEqual(m.translate([("OK", box), ("Europe", box), ("Confirm", box)]), [])  # jedno słowo i nieznane: nic
+        missing = Matcher([("Not translated yet, sorry.", None)]).translate([("Not translated yet, sorry.", box)])
+        self.assertEqual(missing[0][0], "\0Not translated yet, sorry.")  # rozpoznana, ale bez tłumaczenia
 
 
 class TextTest(unittest.TestCase):
@@ -122,12 +137,49 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(len(files), 2)  # limit znaków dzieli na pliki
         self.assertEqual(rows, [{"hash": "b" * 64, "text": "Story line"}, {"hash": "a" * 64, "text": "Hello\nworld"}])  # fabuła pierwsza, bez gotowych
 
+    def test_export_only_changed_text_and_order(self):
+        from scripts.translate import export, read_manual, story_first
+        row = lambda c, ns, k, src: {"hash": c * 64, "namespace": ns, "key": k, "source_crc": "1", "source": src}
+        en = [row("a", "c_en", "5", "Settings"), row("b", "c_en", "1955100006", "This breeze feels great..."), row("c", "c_scenario_chapter001_en", "2", "Story line"),
+              row("d", "c_en", "7", "Quit")]
+        self.assertEqual([r["key"] for r in sorted(en, key=story_first)], ["2", "1955100006", "5", "7"])  # fabuła, NPC, reszta
+        done = [{"namespace": r["namespace"], "key": r["key"], "hash": r["hash"]} for r in en]
+        en[0] = row("e", "c_en", "5", "Options")  # po aktualizacji gry zmienił się jeden tekst
+        with tempfile.TemporaryDirectory() as tmp:
+            export(en, done, 1000, Path(tmp))
+            rows = [r for f in Path(tmp).glob("czesc_*.docx") for r in read_manual(f, en)]
+        self.assertEqual(rows, [{"hash": "e" * 64, "text": "Options"}])
+
+    def test_txt_export_import(self):
+        from scripts.translate import export, read_manual
+        en = [{"hash": c * 64, "namespace": "c_en", "key": k, "source_crc": "1", "source": src} for c, k, src in [("a", "1", "Hello\nworld"), ("b", "2", "Bye")]]
+        with tempfile.TemporaryDirectory() as tmp:
+            export(en, [], 1000, Path(tmp), txt=True)
+            f = Path(tmp) / "czesc_01.txt"
+            f.write_text(f.read_text(encoding="utf-8").replace("Hello", "Cześć").replace("world", "świecie").replace("Bye", "Pa"), encoding="utf-8")
+            rows = read_manual(f, en)
+        self.assertEqual(rows, [{"hash": "a" * 64, "text": "Cześć\nświecie"}, {"hash": "b" * 64, "text": "Pa"}])
+
+    def test_eta(self):
+        from scripts.translate import eta
+        self.assertIn("minęło 0:01:40, zostało ok. 0:05:00", eta(1000, 100, 400, now=1100))  # 100 tekstów w 100 s, zostało 300
+        self.assertIn("zostało ok. 0:00:00", eta(1000, 0, 0, now=1000))
+
+    def test_split_parts(self):
+        from scripts.translate import split_parts
+        row = lambda i, src, ns="c_en": {"hash": f"{i:064x}", "namespace": ns, "key": str(i), "source_crc": "1", "source": src}
+        en = [row(1, "a" * 10), row(2, "b" * 10), row(3, "c" * 10), row(4, "c" * 10, "c_x_en"), row(5, "d" * 10), row(6, "done")]
+        parts = split_parts(en, [{"namespace": "c_en", "key": "6", "hash": f"{6:064x}"}], 2)
+        self.assertEqual([[r["key"] for r in p] for p in parts], [["1", "2"], ["3", "4", "5"]])  # po ~połowie znaków; bliźniaki 3 i 4 razem
+        self.assertEqual(sorted(r["key"] for p in parts for r in p), ["1", "2", "3", "4", "5"])  # gotowy 6 pominięty, bliźniaki razem
+
     def test_translate_saves_before_quota(self):
         from common import deepl
         from common.data import EN_FIELDS, write_csv
         from scripts import translate
         en = [{"hash": f"{i:064x}", "namespace": ns, "key": str(i), "source_crc": "1", "source": f"Line number {i}."}
               for i, ns in [(1, "c_en"), *((i, "c_scenario_chapter001_en") for i in range(2, 2 + deepl.BATCH))]]
+        en.append({**en[1], "hash": "f" * 64, "namespace": "c_en", "key": "99"})  # ta sama kwestia u NPC
         calls = []
 
         def fake(key, texts, glossary=""):
@@ -143,7 +195,24 @@ class BuildTest(unittest.TestCase):
                 translate.main()
             saved = {r["key"] for r in translate.read_csv(Path(tmp) / "pl.csv")}
         self.assertEqual(calls[0][0], "Line number 2.")  # fabuła przed NPC
-        self.assertEqual(saved, {str(i) for i in range(2, 2 + deepl.BATCH)})  # pierwsza porcja zapisana mimo limitu
+        self.assertEqual(saved, {str(i) for i in range(2, 2 + deepl.BATCH)} | {"99"})  # pierwsza porcja zapisana mimo limitu
+        self.assertEqual(sum(len(c) for c in calls[:1]), deepl.BATCH)  # duplikat nie poszedł drugi raz do DeepL
+
+    def test_ollama_packs_and_falls_back(self):
+        from common import ollama
+        calls = []
+
+        def chat(model, system, text):
+            calls.append(text)
+            if "[1]" in text and "Bye" in text:  # paczka: model gubi numer 2 -> każdy tekst osobno
+                return "[1] Cześć {Name}\n[3] Pa"
+            return {"Hello {Name}": "Cześć {Name}", "Bye": "Pa", "Oops {X}": "zły"}[text]
+        shown = []
+        with mock.patch.object(ollama, "_chat", chat):
+            out = ollama.translate("m", ["Hello {Name}", "Bye", "Oops {X}", "42"], show=lambda a, b: shown.append(a))
+        self.assertEqual(out, ["Cześć {Name}", "Pa", None, "42"])  # zły wynik (brak {X}) -> None, "42" bez tłumaczenia
+        self.assertEqual(len(shown), 2)
+        self.assertEqual(ollama._parse_pack("[1] a\nb\n[2] c", 2), ["a\nb", "c"])
 
     def test_build_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:
