@@ -200,10 +200,30 @@ class BuildTest(unittest.TestCase):
                 translate.main()
         self.assertEqual(sorted(seen), ["Hello there, friend.", "Nice to meet you!"])
 
+    def test_redo(self):
+        from common.data import EN_FIELDS, PL_FIELDS, write_csv
+        from common import ollama
+        from scripts import translate
+        en = [{"hash": f"{i:064x}", "namespace": "c_en", "key": str(i), "source_crc": "1", "source": src} for i, src in [(1, "Alf is baking."), (2, "Nice day.")]]
+        old = [{**r, "text": "stare"} for r in en]
+        seen = []
+        with tempfile.TemporaryDirectory() as tmp:
+            write_csv(Path(tmp) / "en.csv", en, EN_FIELDS)
+            write_csv(Path(tmp) / "out.csv", old, PL_FIELDS)
+            argv = ["translate", "--en", f"{tmp}/en.csv", "--pl", f"{tmp}/pl.csv", "--out", f"{tmp}/out.csv", "--ollama", "m", "--redo", r"\bAlf\b",
+                    "--glossary", f"{tmp}/x.csv", "--context", f"{tmp}/x.txt"]
+            with mock.patch.object(ollama, "translate", lambda m, texts, g, show, w, c: seen.extend(texts) or ["nowe " + t for t in texts]), \
+                    mock.patch("sys.argv", argv), mock.patch("builtins.print"):
+                translate.main()
+            rows = {r["key"]: r["text"] for r in translate.read_csv(Path(tmp) / "out.csv")}
+        self.assertEqual(seen, ["Alf is baking."])
+        self.assertEqual(rows, {"1": "nowe Alf is baking.", "2": "stare"})
+
     def test_eta(self):
         from scripts.translate import eta
-        self.assertIn("minęło 0:01:40, zostało ok. 0:05:00", eta(1000, 100, 400, now=1100))
+        self.assertIn("minęło 0:01:40, tempo 1.00/s, zostało ok. 0:05:00", eta(1000, 100, 400, now=1100))
         self.assertIn("zostało ok. 0:00:00", eta(1000, 0, 0, now=1000))
+        self.assertIn("tempo 2.00/s, zostało ok. 0:02:30", eta(0, 100, 400, now=1000, recent=[(900, 0), (1000, 200)]))
 
     def test_split_parts(self):
         from scripts.translate import split_parts

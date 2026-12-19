@@ -10,7 +10,7 @@
 <img src="https://img.shields.io/badge/Silver_Palace-Polskie_t%C5%82umaczenie-red" alt="Silver Palace PL">
 <img src="https://img.shields.io/badge/Windows-0078D6?logo=windows&logoColor=white" alt="Windows">
 <img src="https://img.shields.io/badge/Linux-000000?logo=linux&logoColor=white" alt="Linux">
-<a href="./LICENSE"><img src="https://img.shields.io/github/license/Nahida4479/Silver-Palace-Polish-Translation"></a>
+<a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue"></a>
 <img src="https://github.com/Nahida4479/Silver-Palace-Polish-Translation/actions/workflows/build.yml/badge.svg">
 </div>
 
@@ -20,7 +20,7 @@
 
 ## Jak to działa
 
-![Jak_to_dziala?](./Public/dzialanie.png)
+![Jak_to_dziala?](./Public/dziala_tlumaczenie.gif)
 
 # Windows
 
@@ -28,11 +28,7 @@ Odpal pobrany z [najnowszego release](https://github.com/Nahida4479/Silver-Palac
 
 ## Steam + Proton (Linux)
 
-Aplikacja sama szuka gry w bibliotekach Steama, jeśli jej nie znajdzie możesz samemu dodać folder gry za pomocą opcji **Wskaż folder gry**. Opcjonalnie możesz pobierać nowe tłumaczenie przy każdym starcie gry (napisy i tak włącza się w oknie programu). W Steamie wejdź w Właściwości → Opcje uruchamiania i wpisz:
-
-```
-/ścieżka/do/Spolszczenie --wrap %command%
-```
+Aplikacja sama szuka gry w bibliotekach Steama, jeśli jej nie znajdzie możesz samemu dodać folder gry za pomocą opcji **Wskaż folder gry**. 
 
 ## Bezpieczeństwo
 

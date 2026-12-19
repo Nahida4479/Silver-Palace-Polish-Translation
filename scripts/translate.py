@@ -1,4 +1,5 @@
 import argparse
+import collections
 import os
 import re
 import sys
@@ -56,12 +57,16 @@ def split_parts(en_rows, pl_rows, n):
     return parts
 
 
-def eta(started, done, total, now=None):
+def eta(started, done, total, now=None, recent=None):
     now = now or time.time()
     elapsed = now - started
-    left = elapsed / done * (total - done) if done else 0
+    if recent and recent[-1][1] > recent[0][1] and recent[-1][0] > recent[0][0]:
+        rate = (recent[-1][1] - recent[0][1]) / (recent[-1][0] - recent[0][0])
+    else:
+        rate = done / elapsed if elapsed else 0
+    left = (total - done) / rate if rate else 0
     clock = lambda sec: f"{int(sec // 3600)}:{int(sec % 3600 // 60):02}:{int(sec % 60):02}"
-    return f"minęło {clock(elapsed)}, zostało ok. {clock(left)}, koniec ok. {time.strftime('%H:%M', time.localtime(now + left))}"
+    return f"minęło {clock(elapsed)}, tempo {rate:.2f}/s, zostało ok. {clock(left)}, koniec ok. {time.strftime('%H:%M', time.localtime(now + left))}"
 
 
 def short_id(row):
@@ -136,6 +141,7 @@ def main():
     parser.add_argument("--split", type=int, metavar="N", help="nieprzetłumaczone teksty -> N plików CSV w data/czesci (po jednym na klucz DeepL); każdy tłumaczysz: --en data/czesci/czesc_K.csv")
     parser.add_argument("--dialogue-only", action="store_true", help="tylko dialogi (fabuła i rozmowy NPC); resztę gry zostaw na później")
     parser.add_argument("--out", type=Path, help="zapisuj tylko nowe tłumaczenia do tego pliku (np. data/Przetłumaczone/dialogi.csv); gotowe z --pl są pomijane, ale nie zmieniane")
+    parser.add_argument("--redo", metavar="REGEX", help="przetłumacz od nowa teksty z --out, w których angielski tekst pasuje do wyrażenia (np. '\\bAlf\\b' po poprawce kontekstu)")
     parser.add_argument("--create-glossary", action="store_true")
     parser.add_argument("--import", dest="manual", type=Path, help="tłumaczenie bez API: .docx z --export (po DeepL) albo CSV z kolumnami hash i text")
     parser.add_argument("--export", type=int, nargs="?", const=90000, metavar="ZNAKI",
@@ -176,6 +182,11 @@ def main():
         write_csv(args.out or args.pl, [r for k, r in done.items() if not args.out or k not in base], PL_FIELDS)
 
     en_rows = read_csv(args.en)
+    if args.redo:
+        redo = re.compile(args.redo)
+        for r in en_rows:
+            if redo.search(r["source"]) and (r["namespace"], r["key"]) not in base:
+                done.pop((r["namespace"], r["key"]), None)
     if args.dialogue_only:
         en_rows = [r for r in en_rows if core.is_dialogue(r["namespace"], r["key"], r["source"])]
 
@@ -192,13 +203,15 @@ def main():
 
     lock = threading.Lock()
     finished = [0]
+    recent = collections.deque(maxlen=200)
 
     def on_translated(en, pl):
         show(en, pl)
         with lock:
             finished[0] += 1
+            recent.append((time.time(), finished[0]))
             if finished[0] % 25 == 0:
-                print(f"--- {finished[0]}/{len(todo)} zapisano. {eta(started, finished[0], len(todo))}", flush=True)
+                print(f"--- {finished[0]}/{len(todo)} zapisano. {eta(started, finished[0], len(todo), recent=recent)}", flush=True)
             rows = []
             for twin in twins.get(en, []):
                 old = done.get((twin["namespace"], twin["key"]))
