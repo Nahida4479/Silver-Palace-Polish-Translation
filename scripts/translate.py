@@ -2,12 +2,13 @@ import argparse
 import os
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 
 from app import core
 from common import deepl, ollama
-from common.data import EN_FIELDS, PL_FIELDS, read_csv, tokens, write_csv
+from common.data import EN_FIELDS, PL_FIELDS, append_csv, read_csv, tokens, write_csv
 
 
 def create_glossary(api_key, path):
@@ -191,11 +192,25 @@ def main():
 
     if args.ollama:
         pairs = [(r["en"].strip(), r["pl"].strip()) for r in read_csv(args.glossary) if r.get("en", "").strip() and r.get("pl", "").strip()]
-        translate_batch = lambda texts: ollama.translate(args.ollama, texts, pairs, show, args.workers, context)
+        translate_batch = lambda texts: ollama.translate(args.ollama, texts, pairs, on_translated, args.workers, context)
         context = args.context.read_text(encoding="utf-8") if args.context.is_file() else ""
         args.limit = float("inf")
     else:
         translate_batch = lambda texts: deepl.translate(api_key, texts, os.environ.get("DEEPL_GLOSSARY_ID", ""))
+
+    lock = threading.Lock()
+
+    def on_translated(en, pl):
+        """Ollama: każde tłumaczenie od razu na ekran i na koniec pliku, żeby awaria nie kasowała pracy."""
+        show(en, pl)
+        with lock:
+            rows = []
+            for twin in twins.get(en, []):
+                old = done.get((twin["namespace"], twin["key"]))
+                if not old or old["hash"] != twin["hash"]:
+                    done[(twin["namespace"], twin["key"])] = row = {**twin, "text": pl}
+                    rows.append(row)
+            append_csv(args.out or args.pl, rows, PL_FIELDS)
 
     def is_done(row):
         old = done.get((row["namespace"], row["key"]))
@@ -231,8 +246,8 @@ def main():
     started = time.time()
     try:
         # porcjami z zapisem po każdej, żeby limit DeepL albo przerwanie nie kasowały gotowej pracy
-        for start in range(0, len(todo), 40 * args.workers if args.ollama else deepl.BATCH):
-            batch = todo[start:start + (40 * args.workers if args.ollama else deepl.BATCH)]
+        for start in range(0, len(todo), 16 * args.workers if args.ollama else deepl.BATCH):
+            batch = todo[start:start + (16 * args.workers if args.ollama else deepl.BATCH)]
             for row, text in zip(batch, translate_batch([r["source"] for r in batch])):
                 if text is None:
                     review += 1
@@ -245,10 +260,14 @@ def main():
                 translated += 1
                 if not args.ollama:  # ollama pokazuje każdy tekst od razu po przetłumaczeniu
                     show(row["source"], text)
-            save()
+            if not args.ollama:  # ollama zapisuje na bieżąco (on_translated)
+                save()
             print(f"--- {start + len(batch)}/{len(todo)} ({batch[-1]['namespace']}) zapisano. {eta(started, start + len(batch), len(todo))}", flush=True)
     except deepl.QuotaExceeded:
         print("\nWyczerpany miesięczny limit DeepL, zapisane do tego miejsca. Uruchom ponownie w nowym miesiącu.")
+    finally:
+        if args.ollama:
+            save()  # porządkuje plik: bez powtórzeń, posortowany
     print(f"\nPrzetłumaczono {translated}, z gotowych tłumaczeń {reused}, do ręcznego sprawdzenia {review}")
 
 

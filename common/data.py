@@ -33,6 +33,18 @@ def write_csv(path, rows, fields):
     tmp.replace(path)
 
 
+def append_csv(path, rows, fields):
+    """Dopisuje wiersze na koniec pliku (nagłówek tylko do nowego/pustego). Przy powtórzonym kluczu liczy się ostatni wiersz."""
+    path = Path(path)
+    new = not path.is_file() or path.stat().st_size == 0
+    with path.open("a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        if new:
+            writer.writeheader()
+        writer.writerows(rows)
+        f.flush()
+
+
 def tokens(text):
     return sorted(TOKEN.findall(text))
 

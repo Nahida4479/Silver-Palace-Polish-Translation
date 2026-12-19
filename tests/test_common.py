@@ -160,6 +160,31 @@ class BuildTest(unittest.TestCase):
             rows = read_manual(f, en)
         self.assertEqual(rows, [{"hash": "a" * 64, "text": "Cześć\nświecie"}, {"hash": "b" * 64, "text": "Pa"}])
 
+    def test_ollama_resumes_after_crash(self):
+        from common.data import EN_FIELDS, write_csv
+        from common import ollama
+        from scripts import translate
+        en = [{"hash": f"{i:064x}", "namespace": "c_scenario_chapter001_en", "key": str(i), "source_crc": "1", "source": f"Line number {i}."} for i in range(1, 6)]
+        calls = []
+
+        def fake(model, texts, glossary, show, workers, context):
+            calls.append(list(texts))
+            for t in texts[:2]:
+                show(t, "PL " + t)
+            if len(calls) == 1:
+                raise RuntimeError("awaria")
+            return ["PL " + t for t in texts]
+        with tempfile.TemporaryDirectory() as tmp:
+            write_csv(Path(tmp) / "en.csv", en, EN_FIELDS)
+            argv = ["translate", "--en", f"{tmp}/en.csv", "--pl", f"{tmp}/pl.csv", "--out", f"{tmp}/out.csv", "--ollama", "m", "--glossary", f"{tmp}/none.csv", "--context", f"{tmp}/none.txt"]
+            with mock.patch.object(ollama, "translate", fake), mock.patch("sys.argv", argv), mock.patch("builtins.print"):
+                with self.assertRaises(RuntimeError):
+                    translate.main()
+                self.assertEqual({r["key"] for r in translate.read_csv(Path(tmp) / "out.csv")}, {"1", "2"})  # zapisane mimo awarii
+                translate.main()
+            self.assertEqual({r["key"] for r in translate.read_csv(Path(tmp) / "out.csv")}, {"1", "2", "3", "4", "5"})
+        self.assertEqual(calls[1], ["Line number 3.", "Line number 4.", "Line number 5."])  # wznowienie od miejsca awarii
+
     def test_eta(self):
         from scripts.translate import eta
         self.assertIn("minęło 0:01:40, zostało ok. 0:05:00", eta(1000, 100, 400, now=1100))  # 100 tekstów w 100 s, zostało 300
