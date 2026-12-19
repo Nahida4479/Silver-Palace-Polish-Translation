@@ -1,13 +1,10 @@
 import argparse
 import hashlib
 import json
-import shutil
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
-from common import config, locres
+from common import config, gamepak
 from common.data import HEX64, PL_FIELDS, read_csv, write_csv
 
 
@@ -41,30 +38,26 @@ def entries(pl_rows, overrides):
     return [(r["namespace"], r["key"], int(r["source_crc"]), fixes.get(r["hash"], r["text"])) for r in pl_rows]
 
 
-def build(items, out_dir, repak):
+def build(items, out_dir):
+    tables = {}
+    for table, key, crc, text in items:
+        tables.setdefault(table, {})[key] = [crc, text]
+    data = json.dumps({"tables": tables}, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    gamepak.load_bundle(data)  # ta sama walidacja co w aplikacji
     out_dir.mkdir(parents=True, exist_ok=True)
-    pak = out_dir / config.PAK_NAME
-    with tempfile.TemporaryDirectory() as tmp:
-        target = Path(tmp) / config.LOCRES_PATH
-        target.parent.mkdir(parents=True)
-        target.write_bytes(locres.write(items))
-        subprocess.run(
-            [repak, "pack", "--version", config.PAK_VERSION, "--mount-point", config.MOUNT_POINT, "--quiet", tmp, str(pak)],
-            check=True,
-        )
-    digest = hashlib.sha256(pak.read_bytes()).hexdigest()
+    (out_dir / config.PAK_NAME).write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
     (out_dir / f"{config.PAK_NAME}.sha256").write_text(f"{digest}  {config.PAK_NAME}\n")
     return digest
 
 
 def main():
-    parser = argparse.ArgumentParser(description="pl.csv + overrides.csv -> Game.locres -> Spolszczenie_P.pak")
+    parser = argparse.ArgumentParser(description="pl.csv + overrides.csv -> paczka tłumaczeń (Spolszczenie.json)")
     parser.add_argument("--pl", type=Path, default=Path("data/pl.csv"))
     parser.add_argument("--overrides", type=Path, default=Path("data/overrides.csv"))
     parser.add_argument("--pending", type=Path, help="JSON z GET /v1/pending do dopisania do pl.csv")
     parser.add_argument("--version", type=int, help="numer wydania, zapisuje dist/ack.json")
     parser.add_argument("--out", type=Path, default=Path("dist"))
-    parser.add_argument("--repak", default=shutil.which("repak") or "repak")
     args = parser.parse_args()
 
     pl_rows, hashes = read_csv(args.pl), []
@@ -74,7 +67,7 @@ def main():
     items = entries(pl_rows, read_csv(args.overrides))
     if not items:
         sys.exit("Brak tłumaczeń w pl.csv")
-    digest = build(items, args.out, args.repak)
+    digest = build(items, args.out)
     print(f"{config.PAK_NAME}: {len(items)} tekstów, sha256 {digest}")
     if args.version:
         url = f"{config.RELEASE_PREFIX}v{args.version}/{config.PAK_NAME}"

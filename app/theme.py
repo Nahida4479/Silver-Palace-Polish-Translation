@@ -50,3 +50,9 @@ def background(width, height):
     shade = Image.linear_gradient("L").rotate(90).point(lambda v: int(((255 - v) / 255) ** 0.6 * 235)).resize((int(width * 0.72), height))
     image.paste(Image.new("RGB", shade.size, BOTTOM), (0, 0), shade)
     return image
+
+
+def rounded(x1, y1, x2, y2, r):
+    """Punkty zaokrąglonego prostokąta dla Canvas.create_polygon(smooth=True)."""
+    return [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
+            x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import certifi
 
-from common import config, locres
+from common import config, gamepak
 from common.data import HEX64, string_hash
 
 IS_WIN = sys.platform == "win32"
@@ -197,108 +197,116 @@ def valid_manifest(m):
     )
 
 
-def try_replace(src, dst):
-    try:
-        os.replace(src, dst)
-        return True
-    except PermissionError:
-        return False
+def game_keys():
+    keys = [config.GAME_AES_KEY]
+    data = read_json(config.KEYS_FILE) if config.KEYS_FILE else None
+    if data is None:
+        cache = state_file().parent / "keys.json"
+        try:
+            request = urllib.request.Request(config.KEYS_URL, headers={"User-Agent": HEADERS["User-Agent"]})
+            with urllib.request.urlopen(request, timeout=30, context=SSL) as response:
+                raw = response.read(1 << 20)
+            data = json.loads(raw)
+            cache.write_bytes(raw)
+        except (OSError, ValueError):
+            data = read_json(cache)  # bez internetu: ostatnio pobrane klucze
+    if isinstance(data, dict):
+        keys += [data.get("mainKey"), *(k.get("key") for k in data.get("dynamicKeys", []) if isinstance(k, dict))]
+    # format sprawdzany, bo klucz trafia jako argument do repak
+    return [k for k in keys if isinstance(k, str) and re.fullmatch(r"0x[0-9A-Fa-f]{64}", k)]
 
 
-def target_pak(paks):
-    mods = Path(paks) / "~mods"
-    mods.mkdir(exist_ok=True)
-    return mods / config.PAK_NAME
+def bundle_path():
+    return state_file().parent / config.PAK_NAME
 
 
-def sync(paks, log):
-    target = target_pak(paks)
-    staged = target.with_name(target.name + ".new")
-    state = load_state()
+def remove_old_pak(paks):
+    # starsze wersje programu dokładały pak do ~mods; gra go nie wczytuje, więc sprzątamy plik gry
+    (Path(paks) / "~mods" / "Spolszczenie_P.pak").unlink(missing_ok=True)
+
+
+def sync(log):
+    """Pobiera najnowszą paczkę tłumaczeń z serwera. -> True, gdy jest nowa wersja"""
     manifest = api("GET", "/v1/manifest")
     if not valid_manifest(manifest):
         raise ValueError("Serwer zwrócił niepoprawny manifest")
     expected, version = manifest["sha256"], manifest["version"]
+    state = load_state()
     state["last_check"] = time.time()
-    if target.exists() and sha256_file(target) == expected:
-        staged.unlink(missing_ok=True)
-        state.update(version=version, sha256=expected)
-        save_state(state)
+    save_state(state)
+    bundle = bundle_path()
+    if bundle.is_file() and sha256_file(bundle) == expected:
         log(f"Tłumaczenie aktualne (wersja {version}).")
         return False
-    if not (staged.exists() and sha256_file(staged) == expected):
-        log(f"Pobieram wersję {version}...")
-        download(manifest["url"], staged, expected)
-    if try_replace(staged, target):
-        state.update(version=version, sha256=expected)
-        log(f"Zainstalowano tłumaczenie w wersji {version}.")
-    else:
-        log("Gra jest uruchomiona: podmienię plik przy następnej synchronizacji.")
+    log(f"Pobieram wersję {version}...")
+    staged = bundle.with_name(bundle.name + ".new")
+    download(manifest["url"], staged, expected)
+    try:
+        gamepak.load_bundle(staged.read_bytes())
+    except ValueError:
+        staged.unlink()
+        raise
+    os.replace(staged, bundle)
+    state = load_state()
+    state.update(version=version, sha256=expected)
     save_state(state)
+    log(f"Pobrano tłumaczenie w wersji {version}.")
     return True
 
 
-def repak_path():
-    name = "repak.exe" if IS_WIN else "repak"
-    for base in [getattr(sys, "_MEIPASS", ""), Path(sys.executable).parent, Path(__file__).resolve().parent.parent / "tools"]:
-        candidate = Path(base) / name
-        if base and candidate.is_file():
-            return str(candidate)
-    return shutil.which("repak")
+def load_tables():
+    return gamepak.load_bundle(bundle_path().read_bytes()) if bundle_path().is_file() else {}
 
 
-def repak(*args, aes=""):
-    exe = repak_path()
-    if not exe:
-        raise FileNotFoundError("Brak programu repak, wykrywanie nowych tekstów niedostępne")
-    command = [exe, *(["--aes-key", aes] if aes else []), *map(str, args)]
-    flags = subprocess.CREATE_NO_WINDOW if IS_WIN else 0
-    return subprocess.run(command, capture_output=True, timeout=300, check=True, creationflags=flags).stdout
+def is_dialogue(table, text):
+    """Fabuła (tabele rozdziałów) i to, co mówią NPC: w c_en dialogi są wymieszane z menu, więc bierzemy tylko zdania."""
+    if table.startswith("c_scenario"):
+        return True
+    # opisy umiejętności i przedmiotów mają znaczniki, liczby albo zmienne; kwestie postaci co najwyżej imię gracza
+    plain = re.sub(r"\{(Second)?Player\w*\}(\|(gender)?\([^()]*\))?|<(Second)?PlayerName>", "X", text).strip()
+    return (table == "c_en" and not re.search(r"[<>{}\d◆]", plain)
+            and len(plain.split()) >= 4 and plain[-1:] in ".!?…\"'’”)")
 
 
-def game_paks_files(paks):
-    paks = Path(paks)
-    saved = sorted((paks.parent.parent / "Saved" / "Paks").rglob("*.pak"), key=lambda p: p.name, reverse=True)
-    return [*saved, *sorted(paks.glob("*.pak"))]
+def subtitle_pairs(paks):
+    """[(angielski tekst z gry, tłumaczenie)] dla dialogów, których angielski oryginał się nie zmienił."""
+    tables = load_tables()
+    if not tables:
+        raise ValueError("Brak pobranego tłumaczenia. Sprawdź połączenie z internetem.")
+    pairs = []
+    for (table, id_), text in gamepak.english_texts(paks, game_keys()).items():
+        entry = tables.get(table, {}).get(str(id_)) if is_dialogue(table, text) else None
+        if entry and entry[0] == gamepak.source_crc(text):
+            pairs.append((text, entry[1]))
+    return pairs
 
 
-def game_locres(paks):
-    locked = False
-    for pak in game_paks_files(paks):
-        try:
-            listing = repak("list", pak, aes=config.GAME_AES_KEY).decode("utf-8", "replace").splitlines()
-        except subprocess.CalledProcessError:
-            locked = True
-            continue
-        for path in (p.strip() for p in listing):
-            if path.endswith(config.LOCRES_SUFFIX):
-                return repak("get", pak, path, aes=config.GAME_AES_KEY)
-    if locked:
-        raise ValueError("Część plików gry jest zaszyfrowana, a klucz AES nie jest jeszcze ustawiony. Wykrywanie nowych tekstów jest wyłączone.")
-    raise ValueError("Nie znaleziono Game.locres w plikach gry.")
-
-
-def game_build(paks, data):
-    match = re.search(r"[0-9A-Za-z._-]{1,64}", read_text(Path(paks) / "version.txt").split(":")[-1])
-    return match.group() if match else hashlib.sha256(data).hexdigest()[:16]
+def game_build(paks):
+    versions = re.findall(r"\d+(?:\.\d+){2,3}", read_text(Path(paks) / "version.txt"))
+    saved = Path(paks).parent.parent / "Saved"
+    versions += [m for p in (saved.rglob("*.pak") if saved.is_dir() else []) for m in re.findall(r"-(\d+(?:\.\d+){3})-", p.parent.name)]
+    return max(versions, key=lambda v: tuple(map(int, v.split("."))), default="nieznana")
 
 
 def find_missing(paks):
-    data = game_locres(paks)
-    target = target_pak(paks)
-    done = set()
-    if target.exists():
-        done = {(ns, key, crc) for ns, key, crc, _ in locres.read(repak("get", target, config.LOCRES_PATH))}
-    missing = [
-        {"hash": string_hash(ns, key, crc, text), "namespace": ns, "key": key, "source_crc": crc, "source": text}
-        for ns, key, crc, text in locres.read(data)
-        if (ns, key, crc) not in done
-        and text.strip()
-        and len(text) <= config.MAX_SOURCE_CHARS
-        and len(ns) <= config.MAX_ID_CHARS
-        and 0 < len(key) <= config.MAX_ID_CHARS
-    ]
-    return game_build(paks, data), missing
+    tables, missing = load_tables(), []
+    for (table, id_), text in gamepak.english_texts(paks, game_keys()).items():
+        crc = gamepak.source_crc(text)
+        entry = tables.get(table, {}).get(str(id_))
+        if (entry and entry[0] == crc) or len(text) > config.MAX_SOURCE_CHARS or not is_dialogue(table, text):
+            continue  # tłumaczymy tylko to, co pokazują napisy
+        missing.append({"hash": string_hash(table, str(id_), crc, text), "namespace": table, "key": str(id_), "source_crc": crc, "source": text})
+    return game_build(paks), missing
+
+
+def take_batch(items):
+    batch, size = [], 0
+    for item in items[:config.MAX_BATCH]:
+        size += len(json.dumps(item)) + 2
+        if batch and size > config.MAX_BODY // 2:
+            break
+        batch.append(item)
+    return batch
 
 
 def submit_missing(paks, log):
@@ -309,7 +317,7 @@ def submit_missing(paks, log):
     build, missing = find_missing(paks)
     sent = set(state.get("submitted", []))
     new = [m for m in missing if m["hash"] not in sent]
-    batch = new[:config.MAX_BATCH]
+    batch = take_batch(new)
     if batch:
         api("POST", "/v1/submit", {"game_build": build, "strings": batch})
         sent.update(m["hash"] for m in batch)
@@ -359,7 +367,7 @@ def launch(root, app_name):
         elif shutil.which("xdg-open"):
             subprocess.Popen(["xdg-open", url])
         else:
-            return "Tłumaczenie jest zainstalowane, uruchom grę jak zwykle przez Steam."
+            return "Uruchom grę jak zwykle przez Steam."
     elif IS_WIN and app_name:
         os.startfile(f"com.epicgames.launcher://apps/{app_name}?action=launch&silent=true")
     elif IS_WIN:
@@ -370,5 +378,5 @@ def launch(root, app_name):
     elif app_name and shutil.which("xdg-open"):
         subprocess.Popen(["xdg-open", f"heroic://launch?appName={app_name}&runner=legendary"])
     else:
-        return "Tłumaczenie jest zainstalowane, uruchom grę jak zwykle (Steam, Heroic, Lutris)."
+        return "Uruchom grę jak zwykle (Steam, Heroic, Lutris)."
     return "Uruchamiam grę..."

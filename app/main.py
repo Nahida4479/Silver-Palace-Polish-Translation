@@ -6,13 +6,13 @@ import threading
 import urllib.error
 import webbrowser
 
-from app import core
-from common import config
+from app import core, subtitles
+from common import gamepak
 
 DISCORD_URL = "https://discord.gg/9BDzgDbRa6"
 DISCLAIMER = (
-    "Nieoficjalne, fanowskie spolszczenie. "
-    "Program wysyła na serwer tylko teksty gry i numer jej wersji."
+    "Nieoficjalne, fanowskie spolszczenie. Napisy są czytane z ekranu, program nie zmienia plików gry. "
+    "Na serwer trafiają tylko teksty gry i numer jej wersji."
 )
 
 
@@ -54,20 +54,11 @@ def game_paks():
 
 
 def headless(wrap):
-    paks, _, _ = game_paks()
-    if paks:
-        try:
-            core.sync(paks, say)
-        except Exception as error:
-            say(f"Synchronizacja nieudana: {friendly(error)}")
-    else:
-        say("Nie znaleziono gry, uruchom program bez parametrów i wskaż folder.")
+    try:
+        core.sync(say)
+    except Exception as error:
+        say(f"Synchronizacja nieudana: {friendly(error)}")
     return subprocess.call(wrap) if wrap else 0
-
-
-def rounded(x1, y1, x2, y2, r):
-    return [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
-            x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
 
 
 def gui():
@@ -78,6 +69,7 @@ def gui():
     from PIL import ImageTk
 
     from app import theme
+    from app.theme import rounded
 
     if core.IS_WIN:
         try:
@@ -90,19 +82,22 @@ def gui():
         def __init__(self):
             super().__init__()
             self.title("Spolszczenie Silver Palace")
-            self.geometry("980x660")
-            self.minsize(820, 580)
+            self.geometry("980x720")
+            self.minsize(820, 660)
             self.configure(bg=theme.color_at(0, 1))
             art = theme.character()
             if art:
                 self.icon = ImageTk.PhotoImage(art.crop((330, 120, 550, 340)).resize((64, 64)))
                 self.iconphoto(True, self.icon)
             family = tkfont.nametofont("TkDefaultFont").actual("family")
-            font = lambda size, weight="normal": tkfont.Font(family=family, size=size, weight=weight)
+            font = self.font = lambda size, weight="normal": tkfont.Font(family=family, size=size, weight=weight)
             self.messages = queue.Queue()
             self.lock = threading.Lock()
             self.resize_job = None
             self.photo = None
+            self.reader = None
+            self.found = queue.Queue()
+            self.blank_requests = queue.Queue()
 
             c = self.canvas = tk.Canvas(self, highlightthickness=0, bd=0, bg=theme.color_at(0, 1))
             c.pack(fill="both", expand=True)
@@ -114,11 +109,12 @@ def gui():
                 self.button(text, action, font(18, "bold"))
                 for text, action in [
                     ("Uruchom grę", self.play),
-                    ("Sprawdź aktualizację", lambda: self.run(self.do_sync)),
+                    ("Włącz napisy", self.toggle_subtitles),
                     ("Wyślij nowe teksty", lambda: self.run(self.do_submit)),
                     ("Wskaż folder gry", self.pick),
                 ]
             ]
+            self.bubbles = subtitles.Bubbles(self, family)
             self.box = tk.Text(
                 self, bg=theme.LOG_BG, fg=theme.TEXT, relief="flat", wrap="word", font=font(11),
                 highlightthickness=1, highlightbackground=theme.LOG_BORDER, highlightcolor=theme.LOG_BORDER,
@@ -184,7 +180,18 @@ def gui():
                 self.box.configure(state="disabled")
                 self.box.see("end")
                 self.canvas.itemconfigure(self.status, text=text)
-            self.after(100, self.pump)
+            found = None
+            while not self.found.empty():
+                found = self.found.get()
+            if found is not None:
+                self.bubbles.show(found if self.reader else [])
+            while not self.blank_requests.empty():
+                hidden, done = self.blank_requests.get()
+                self.bubbles.blank(hidden)
+                # kompozytor potrzebuje chwili, żeby chmurki zniknęły z ekranu przed zrzutem
+                self.after(80, done.set) if hidden else done.set()
+            self.canvas.itemconfigure(self.buttons[1][1], text="Wyłącz napisy" if self.reader else "Włącz napisy")
+            self.after(50, self.pump)
 
         def run(self, job):
             if not self.lock.acquire(blocking=False):
@@ -209,20 +216,49 @@ def gui():
         def startup(self):
             paks = self.need_paks()
             self.log(f"Gra: {core.load_state().get('game_dir')}")
-            core.sync(paks, self.log)
-            if core.repak_path() and config.GAME_AES_KEY:
+            core.remove_old_pak(paks)
+            core.sync(self.log)
+            if gamepak.repak_path():
                 core.submit_missing(paks, self.log)
 
-        def do_sync(self):
-            core.sync(self.need_paks(), self.log)
+        def toggle_subtitles(self):
+            if self.reader:
+                self.reader.stop()
+                self.reader = None
+                self.bubbles.hide()
+                return self.log("Napisy wyłączone.")
+
+            def job():
+                self.log("Przygotowuję napisy (czytam angielskie teksty fabuły z plików gry)...")
+                matcher = subtitles.Matcher(core.subtitle_pairs(self.need_paks()))
+                if not len(matcher):
+                    raise ValueError("Brak przetłumaczonych tekstów fabuły dla tej wersji gry.")
+                self.reader = subtitles.Reader(matcher, self.found.put, self.subtitles_failed, self.blank)
+                self.reader.start()
+                self.log(f"Napisy włączone ({len(matcher)} tekstów fabuły). Gra musi działać w oknie albo w oknie bez ramki.")
+
+            self.run(job)
+
+        def blank(self, hidden):
+            """Wątek OCR: chowa chmurki na czas zrzutu, jeśli system nie wyklucza ich z obrazu."""
+            if self.bubbles.excluded or not self.bubbles.shown:
+                return
+            done = threading.Event()
+            self.blank_requests.put((hidden, done))
+            done.wait(1)
+
+        def subtitles_failed(self, error):
+            self.reader = None
+            self.found.put([])
+            self.log(f"Napisy zatrzymane: {friendly(error)}")
 
         def do_submit(self):
             core.submit_missing(self.need_paks(), self.log)
 
         def periodic(self):
             paks = self.need_paks()
-            if core.poll(self.log) or core.due_sync():
-                core.sync(paks, self.log)
+            if (core.poll(self.log) or core.due_sync()) and core.sync(self.log) and self.reader:
+                self.reader.matcher = subtitles.Matcher(core.subtitle_pairs(paks))
             if core.load_state().get("unsent"):
                 core.submit_missing(paks, self.log)
 
@@ -233,9 +269,9 @@ def gui():
 
         def play(self):
             def job():
-                paks = self.need_paks()
+                self.need_paks()
                 try:
-                    core.sync(paks, self.log)
+                    core.sync(self.log)
                 except Exception as error:
                     self.log(f"Nie udało się sprawdzić aktualizacji. {friendly(error)}")
                 state = core.load_state()
@@ -260,7 +296,7 @@ def gui():
 def main():
     parser = argparse.ArgumentParser(prog="Spolszczenie", description="Spolszczenie Silver Palace")
     parser.add_argument("--sync", action="store_true", help="tylko synchronizacja, bez okna")
-    parser.add_argument("--wrap", nargs=argparse.REMAINDER, help="synchronizacja, potem uruchom podane polecenie (Heroic/Lutris)")
+    parser.add_argument("--wrap", nargs=argparse.REMAINDER, help="pobierz tłumaczenie, potem uruchom podane polecenie (Steam/Heroic/Lutris); napisy włącza się w oknie programu")
     args = parser.parse_args()
     if args.sync or args.wrap:
         sys.exit(headless(args.wrap))

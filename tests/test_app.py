@@ -6,8 +6,11 @@ from unittest import mock
 
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()
 
+import hashlib
+import json
+
 from app import core
-from common import config
+from common import config, gamepak
 
 
 class AppTest(unittest.TestCase):
@@ -17,21 +20,33 @@ class AppTest(unittest.TestCase):
         self.assertFalse(core.valid_manifest({**good, "url": "https://evil.example/Spolszczenie_P.pak"}))
         self.assertFalse(core.valid_manifest({**good, "sha256": "zz"}))
 
-    def test_sync_rejects_bad_checksum_and_installs_good(self):
-        payload = b"pak-data"
-        digest = __import__("hashlib").sha256(payload).hexdigest()
-        manifest = {"version": 1, "sha256": digest, "url": f"{config.RELEASE_PREFIX}v1/{config.PAK_NAME}"}
-        with tempfile.TemporaryDirectory() as tmp:
-            paks = Path(tmp)
+    def test_sync_and_subtitle_pairs(self):
+        story = "c_scenario_chapter001_en"
+        tables = {story: {"1": [gamepak.source_crc("Hello"), "Cześć"], "2": [gamepak.source_crc("Old bye"), "Pa"]},
+                  "c_en": {"5": [gamepak.source_crc("Menu"), "Menu PL"], "6": [gamepak.source_crc("This breeze feels great..."), "Ten wiatr jest cudowny..."]}}
+        payload = json.dumps({"tables": tables}).encode()
+        manifest = {"version": 1, "sha256": hashlib.sha256(payload).hexdigest(), "url": f"{config.RELEASE_PREFIX}v1/{config.PAK_NAME}"}
+        with mock.patch.object(core, "api", return_value=manifest), \
+                mock.patch.object(core, "download", lambda url, dest, expected: dest.write_bytes(payload)):
+            self.assertTrue(core.sync(lambda _: None))
+            self.assertFalse(core.sync(lambda _: None))  # już aktualne
+        english = {(story, 1): "Hello", (story, 2): "Bye", (story, 3): "New", ("c_en", 5): "Menu", ("c_en", 6): "This breeze feels great..."}
+        with mock.patch.object(gamepak, "english_texts", return_value=english), mock.patch.object(core, "game_keys", return_value=[]):
+            # 2: angielski się zmienił; z c_en tylko zdanie mówione, bez menu
+            self.assertEqual(core.subtitle_pairs(Path(".")), [("Hello", "Cześć"), ("This breeze feels great...", "Ten wiatr jest cudowny...")])
+            build, missing = core.find_missing(Path("."))
+        self.assertEqual(sorted(m["key"] for m in missing), ["2", "3"])
 
-            def fake_download(url, dest, expected):
-                dest.write_bytes(payload)
-
-            with mock.patch.object(core, "api", return_value=manifest), mock.patch.object(core, "download", fake_download):
-                self.assertTrue(core.sync(paks, lambda _: None))
-                self.assertEqual((paks / "~mods" / config.PAK_NAME).read_bytes(), payload)
-                self.assertFalse(core.sync(paks, lambda _: None))
-            self.assertEqual(core.load_state()["version"], 1)
+    def test_sync_rejects_bad_bundle(self):
+        payload = b'{"tables": {"../x": {}}}'
+        manifest = {"version": 2, "sha256": hashlib.sha256(payload).hexdigest(), "url": f"{config.RELEASE_PREFIX}v2/{config.PAK_NAME}"}
+        core.bundle_path().unlink(missing_ok=True)
+        with mock.patch.object(core, "api", return_value=manifest), \
+                mock.patch.object(core, "download", lambda url, dest, expected: dest.write_bytes(payload)):
+            with self.assertRaises(ValueError):
+                core.sync(lambda _: None)
+        self.assertFalse(core.bundle_path().exists())
+        self.assertFalse(core.bundle_path().with_name(config.PAK_NAME + ".new").exists())
 
     def test_submit_cooldown(self):
         messages = []
@@ -48,6 +63,12 @@ class AppTest(unittest.TestCase):
             core.submit_missing(Path("."), messages.append)
             self.assertEqual(api.call_count, 2)
             self.assertEqual(core.load_state()["unsent"], 0)
+
+    def test_take_batch_respects_size(self):
+        small = [{"source": "x"}] * (config.MAX_BATCH + 10)
+        self.assertEqual(len(core.take_batch(small)), config.MAX_BATCH)
+        big = [{"source": "x" * (config.MAX_BODY // 5)}] * 5
+        self.assertEqual(len(core.take_batch(big)), 2)
 
     def test_server_url_requires_https(self):
         with mock.patch.object(config, "SERVER_URL", "http://evil.example"):
@@ -88,7 +109,10 @@ class AppTest(unittest.TestCase):
             (deep / "a.pak").write_bytes(b"")
             (deep / "version.txt").write_text("Version: 1.0.1.0")
             self.assertEqual(core.paks_dir(launcher), deep)
-            self.assertEqual(core.game_build(deep, b""), "1.0.1.0")
+            self.assertEqual(core.game_build(deep), "1.0.1.0")
+            (launcher / "Silver Palace" / "SilverPalace" / "Saved" / "PersistentDownloadDir" / "Paks" / "Text-1.0.1.14-001").mkdir(parents=True)
+            (launcher / "Silver Palace" / "SilverPalace" / "Saved" / "PersistentDownloadDir" / "Paks" / "Text-1.0.1.14-001" / "a.pak").write_bytes(b"")
+            self.assertEqual(core.game_build(deep), "1.0.1.14")
 
 
 if __name__ == "__main__":

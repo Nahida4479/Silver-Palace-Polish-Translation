@@ -38,7 +38,7 @@ DISPATCH_INTERVAL = int(os.environ.get("DISPATCH_INTERVAL", "1800"))
 RATE_LIMIT = int(os.environ.get("RATE_LIMIT_PER_MIN", "30"))
 SUBMIT_COOLDOWN = int(os.environ.get("SUBMIT_COOLDOWN", "30"))
 TRUST_CF = os.environ.get("TRUST_CF_HEADER", "1") == "1"
-MAX_BODY = 512 * 1024
+MAX_BODY = config.MAX_BODY
 PUBLIC = {"/v1/manifest", "/v1/submit", "/v1/status"}
 
 log = logging.getLogger("spolszczenie")
@@ -63,7 +63,7 @@ class Hashes(BaseModel):
 
 
 class Ack(BaseModel):
-    hashes: Annotated[list[Hex], Field(max_length=5000)]
+    hashes: Annotated[list[Hex], Field(max_length=config.MAX_RELEASE)]
     version: Annotated[int, Field(ge=1)]
     sha256: Hex
     url: Annotated[str, StringConstraints(max_length=512)]
@@ -272,7 +272,8 @@ def status(body: Hashes):
 def pending():
     with db.connect() as con:
         rows = con.execute(
-            "SELECT hash, namespace, key, source_crc, text FROM strings WHERE status = 'translated' ORDER BY updated LIMIT 5000"
+            "SELECT hash, namespace, key, source_crc, text FROM strings WHERE status = 'translated' ORDER BY updated LIMIT ?",
+            (config.MAX_RELEASE,),
         ).fetchall()
     return {"strings": [dict(r) for r in rows]}
 

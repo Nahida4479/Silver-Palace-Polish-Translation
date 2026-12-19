@@ -21,7 +21,6 @@ jobs:
     env:
       SERVER_URL: ${{ secrets.SERVER_URL }}
       SERVER_SECRET: ${{ secrets.SERVER_SECRET }}
-      SPOLSZCZENIE_PROJECT: ${{ vars.PROJECT_NAME || 'SilverPalace' }}
       TAG: v${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
@@ -32,9 +31,6 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Pobierz repak
-        run: python -m scripts.get_repak linux
-
       - name: Pobierz nowe tłumaczenia z serwera
         run: |
           if [ -n "$SERVER_URL" ]; then
@@ -44,7 +40,7 @@ jobs:
           fi
 
       - name: Zbuduj pak
-        run: python -m scripts.build_pak --pending pending.json --version "${{ github.run_number }}" --repak tools/repak
+        run: python -m scripts.build_pak --pending pending.json --version "${{ github.run_number }}"
 
       - name: Zapisz pl.csv
         run: |
@@ -61,7 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Spolszczenie $TAG" --notes "Automatyczna wersja tłumaczenia. Nieoficjalne, fanowskie spolszczenie."
-          gh release upload "$TAG" dist/Spolszczenie_P.pak dist/Spolszczenie_P.pak.sha256 --clobber
+          gh release upload "$TAG" dist/Spolszczenie.json dist/Spolszczenie.json.sha256 --clobber
 
       - name: Potwierdź na serwerze
         if: env.SERVER_URL != ''

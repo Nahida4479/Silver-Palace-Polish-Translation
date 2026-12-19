@@ -1,22 +1,32 @@
 import argparse
+import sys
 from pathlib import Path
 
-from common import locres
+from app import core
+from common import gamepak
 from common.data import EN_FIELDS, string_hash, write_csv
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Game.locres -> data/en.csv")
-    parser.add_argument("locres", type=Path)
+    parser = argparse.ArgumentParser(description="angielskie dialogi z paków gry -> data/en.csv")
+    parser.add_argument("--game", type=Path, help="folder gry (domyślnie wykrywany automatycznie)")
     parser.add_argument("--out", type=Path, default=Path("data/en.csv"))
     args = parser.parse_args()
-    rows = [
-        {"hash": string_hash(ns, key, crc, text), "namespace": ns, "key": key, "source_crc": crc, "source": text}
-        for ns, key, crc, text in locres.read(args.locres.read_bytes())
-        if text.strip()
-    ]
+    root = args.game or core.find_game()[0]
+    paks = core.paks_dir(root) if root else None
+    if not paks:
+        sys.exit("Nie znaleziono gry, podaj --game <folder gry>.")
+    rows = []
+    texts = gamepak.english_texts(paks, core.game_keys())
+    # tylko dialogi (to pokazują napisy): najpierw fabuła rozdział po rozdziale, potem rozmowy z NPC
+    for table, id_ in sorted(texts, key=lambda k: (not k[0].startswith("c_scenario"), k)):
+        text = texts[(table, id_)]
+        if not core.is_dialogue(table, text):
+            continue
+        crc = gamepak.source_crc(text)
+        rows.append({"hash": string_hash(table, str(id_), crc, text), "namespace": table, "key": str(id_), "source_crc": crc, "source": text})
     write_csv(args.out, rows, EN_FIELDS)
-    print(f"Zapisano {len(rows)} tekstów do {args.out}")
+    print(f"Zapisano {len(rows)} tekstów do {args.out} (wersja gry {core.game_build(paks)})")
 
 
 if __name__ == "__main__":
