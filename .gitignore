@@ -11,3 +11,4 @@ server/*.db
 server/*.db-*
 data/en.csv
 pending.json
+data/do_tlumaczenia/

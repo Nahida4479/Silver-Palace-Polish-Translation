@@ -111,6 +111,40 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(rows[0]["text"], "Cześć {Name}")
         self.assertEqual(import_manual(en, [], [{"hash": "a" * 64, "text": "Cześć"}])[1], 0)
 
+    def test_docx_export_import(self):
+        from scripts.translate import export, read_manual
+        en = [{"hash": c * 64, "namespace": ns, "key": k, "source_crc": "1", "source": src}
+              for c, ns, k, src in [("a", "c_en", "1", "Hello\nworld"), ("b", "c_scenario_chapter001_en", "2", "Story line"), ("c", "c_en", "3", "Done")]]
+        with tempfile.TemporaryDirectory() as tmp:
+            export(en, [{"namespace": "c_en", "key": "3", "hash": "c" * 64}], 15, Path(tmp))
+            files = sorted(Path(tmp).glob("czesc_*.docx"))
+            rows = [r for f in files for r in read_manual(f, en)]
+        self.assertEqual(len(files), 2)  # limit znaków dzieli na pliki
+        self.assertEqual(rows, [{"hash": "b" * 64, "text": "Story line"}, {"hash": "a" * 64, "text": "Hello\nworld"}])  # fabuła pierwsza, bez gotowych
+
+    def test_translate_saves_before_quota(self):
+        from common import deepl
+        from common.data import EN_FIELDS, write_csv
+        from scripts import translate
+        en = [{"hash": f"{i:064x}", "namespace": ns, "key": str(i), "source_crc": "1", "source": f"Line number {i}."}
+              for i, ns in [(1, "c_en"), *((i, "c_scenario_chapter001_en") for i in range(2, 2 + deepl.BATCH))]]
+        calls = []
+
+        def fake(key, texts, glossary=""):
+            calls.append(texts)
+            if len(calls) > 1:
+                raise deepl.QuotaExceeded()
+            return ["PL " + t for t in texts]
+        with tempfile.TemporaryDirectory() as tmp:
+            write_csv(Path(tmp) / "en.csv", en, EN_FIELDS)
+            argv = ["translate", "--en", f"{tmp}/en.csv", "--pl", f"{tmp}/pl.csv"]
+            with mock.patch.object(deepl, "translate", fake), mock.patch.dict("os.environ", {"DEEPL_API_KEY": "k:fx"}), \
+                    mock.patch("sys.argv", argv), mock.patch("builtins.print"):
+                translate.main()
+            saved = {r["key"] for r in translate.read_csv(Path(tmp) / "pl.csv")}
+        self.assertEqual(calls[0][0], "Line number 2.")  # fabuła przed NPC
+        self.assertEqual(saved, {str(i) for i in range(2, 2 + deepl.BATCH)})  # pierwsza porcja zapisana mimo limitu
+
     def test_build_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:
             build([("c_en", "7", 123, "Witaj")], Path(tmp))
