@@ -1,0 +1,60 @@
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["app-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: linux
+            dir: linux
+          - os: windows-latest
+            target: win32
+            dir: windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Zależności
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Testy
+        run: python -m unittest discover -s tests -t .
+
+      - name: Kompilacja
+        run: python -m scripts.build_app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spolszczenie-${{ matrix.target }}
+          path: dist/${{ matrix.dir }}/Spolszczenie*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/app-v')
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - name: Wydanie aplikacji
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv out/Spolszczenie-linux/Spolszczenie Spolszczenie-linux
+          mv out/Spolszczenie-win32/Spolszczenie.exe Spolszczenie-windows.exe
+          sha256sum Spolszczenie-linux Spolszczenie-windows.exe > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Aplikacja $GITHUB_REF_NAME" \
+            --notes "Nieoficjalne, fanowskie spolszczenie Silver Palace." Spolszczenie-linux Spolszczenie-windows.exe SHA256SUMS

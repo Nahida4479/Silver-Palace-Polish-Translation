@@ -1,0 +1,72 @@
+name: Buduj tłumaczenie
+
+on:
+  repository_dispatch:
+    types: [new-translations]
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [data/pl.csv, data/overrides.csv]
+
+concurrency:
+  group: build-translation
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      SERVER_URL: ${{ secrets.SERVER_URL }}
+      SERVER_SECRET: ${{ secrets.SERVER_SECRET }}
+      SPOLSZCZENIE_PROJECT: ${{ vars.PROJECT_NAME || 'SilverPalace' }}
+      TAG: v${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Pobierz repak
+        run: python -m scripts.get_repak linux
+
+      - name: Pobierz nowe tłumaczenia z serwera
+        run: |
+          if [ -n "$SERVER_URL" ]; then
+            curl -fsS --max-time 60 -H "Authorization: Bearer $SERVER_SECRET" "$SERVER_URL/v1/pending" -o pending.json
+          else
+            echo '{"strings": []}' > pending.json
+          fi
+
+      - name: Zbuduj pak
+        run: python -m scripts.build_pak --pending pending.json --version "${{ github.run_number }}" --repak tools/repak
+
+      - name: Zapisz pl.csv
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/pl.csv
+          if ! git diff --cached --quiet; then
+            git commit -m "Nowe tłumaczenia z serwera ($TAG)"
+            git push
+          fi
+
+      - name: Wydanie
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Spolszczenie $TAG" --notes "Automatyczna wersja tłumaczenia. Nieoficjalne, fanowskie spolszczenie."
+          gh release upload "$TAG" dist/Spolszczenie_P.pak dist/Spolszczenie_P.pak.sha256 --clobber
+
+      - name: Potwierdź na serwerze
+        if: env.SERVER_URL != ''
+        run: |
+          curl -fsS --max-time 60 -X POST \
+            -H "Authorization: Bearer $SERVER_SECRET" \
+            -H "Content-Type: application/json" \
+            --data-binary @dist/ack.json "$SERVER_URL/v1/ack"

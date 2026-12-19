@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+build/
+dist/
+tools/
+*.spec
+*.tmp
+.env
+server/*.db
+server/*.db-*
+data/en.csv
+pending.json

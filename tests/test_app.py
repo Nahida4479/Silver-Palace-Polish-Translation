@@ -1,0 +1,95 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()
+
+from app import core
+from common import config
+
+
+class AppTest(unittest.TestCase):
+    def test_manifest_validation(self):
+        good = {"version": 3, "sha256": "a" * 64, "url": f"{config.RELEASE_PREFIX}v3/{config.PAK_NAME}"}
+        self.assertTrue(core.valid_manifest(good))
+        self.assertFalse(core.valid_manifest({**good, "url": "https://evil.example/Spolszczenie_P.pak"}))
+        self.assertFalse(core.valid_manifest({**good, "sha256": "zz"}))
+
+    def test_sync_rejects_bad_checksum_and_installs_good(self):
+        payload = b"pak-data"
+        digest = __import__("hashlib").sha256(payload).hexdigest()
+        manifest = {"version": 1, "sha256": digest, "url": f"{config.RELEASE_PREFIX}v1/{config.PAK_NAME}"}
+        with tempfile.TemporaryDirectory() as tmp:
+            paks = Path(tmp)
+
+            def fake_download(url, dest, expected):
+                dest.write_bytes(payload)
+
+            with mock.patch.object(core, "api", return_value=manifest), mock.patch.object(core, "download", fake_download):
+                self.assertTrue(core.sync(paks, lambda _: None))
+                self.assertEqual((paks / "~mods" / config.PAK_NAME).read_bytes(), payload)
+                self.assertFalse(core.sync(paks, lambda _: None))
+            self.assertEqual(core.load_state()["version"], 1)
+
+    def test_submit_cooldown(self):
+        messages = []
+        missing = [{"hash": str(i).zfill(64), "namespace": "", "key": str(i), "source_crc": 0, "source": "x"} for i in range(config.MAX_BATCH + 5)]
+        with mock.patch.object(core, "find_missing", return_value=("b", missing)), mock.patch.object(core, "api") as api:
+            core.submit_missing(Path("."), messages.append)
+            core.submit_missing(Path("."), messages.append)
+            self.assertEqual(api.call_count, 1)
+            self.assertEqual(core.load_state()["unsent"], 5)
+            self.assertIn("Odczekaj", messages[-1])
+            state = core.load_state()
+            state["last_submit"] -= 31
+            core.save_state(state)
+            core.submit_missing(Path("."), messages.append)
+            self.assertEqual(api.call_count, 2)
+            self.assertEqual(core.load_state()["unsent"], 0)
+
+    def test_server_url_requires_https(self):
+        with mock.patch.object(config, "SERVER_URL", "http://evil.example"):
+            with self.assertRaises(ValueError):
+                core.server_url()
+
+    def test_steam_and_proton(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            steam = Path(tmp)
+            apps = steam / "steamapps"
+            game = apps / "common" / "SilverPalace"
+            proton = apps / "compatdata" / "123" / "pfx" / "drive_c" / "Program Files" / "Silver Palace"
+            for folder in (game, proton):
+                (folder / "Game" / "Content" / "Paks").mkdir(parents=True)
+                (folder / "Game" / "Content" / "Paks" / "a.pak").write_bytes(b"")
+            (apps / "appmanifest_42.acf").write_text('"AppState" { "appid" "42" "name" "Silver Palace" "installdir" "SilverPalace" }')
+            found = list(core.steam_candidates([steam]))
+            self.assertIn((game, "steam_42"), found)
+            self.assertIn((proton, ""), found)
+
+    def test_friendly_errors(self):
+        import urllib.error
+        from app.main import friendly
+        self.assertNotIn("Errno", friendly(urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))))
+        self.assertIn("nie ma jeszcze", friendly(urllib.error.HTTPError("u", 404, "x", {}, None)))
+        self.assertEqual(friendly(ValueError("Suma się nie zgadza")), "Suma się nie zgadza")
+
+    def test_paks_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paks = Path(tmp) / "SilverPalace" / "Content" / "Paks"
+            paks.mkdir(parents=True)
+            self.assertIsNone(core.paks_dir(tmp))
+            (paks / "pakchunk0-Windows.pak").write_bytes(b"")
+            self.assertEqual(core.paks_dir(tmp), paks)
+            launcher = Path(tmp) / "SilverPalaceLauncherGlobal"
+            deep = launcher / "Silver Palace" / "SilverPalace" / "Content" / "Paks"
+            deep.mkdir(parents=True)
+            (deep / "a.pak").write_bytes(b"")
+            (deep / "version.txt").write_text("Version: 1.0.1.0")
+            self.assertEqual(core.paks_dir(launcher), deep)
+            self.assertEqual(core.game_build(deep, b""), "1.0.1.0")
+
+
+if __name__ == "__main__":
+    unittest.main()

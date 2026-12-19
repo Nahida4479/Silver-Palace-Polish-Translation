@@ -1,0 +1,4 @@
+-r server/requirements.txt
+-r app/requirements.txt
+httpx>=0.27
+pyinstaller>=6.16
