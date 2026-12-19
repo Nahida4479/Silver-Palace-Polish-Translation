@@ -67,6 +67,21 @@ class ServerTest(unittest.TestCase):
         old = {**good, "version": 3, "url": f"{config.RELEASE_PREFIX}v3/{config.PAK_NAME}"}
         self.assertEqual(self.client.post("/v1/ack", json=old, headers=AUTH).status_code, 409)
 
+    def test_ready_for_actions(self):
+        done, bad = line("ReadyA", "Hello there"), line("ReadyB", "Broken {x}")
+        for item in (done, bad):
+            self.submit("5.5.5.5", item)
+            self.submit("6.6.6.6", item)
+        self.assertEqual(self.client.get("/v1/ready").status_code, 401)
+        ready = {r["hash"]: r for r in self.client.get("/v1/ready", headers=AUTH).json()["strings"]}
+        self.assertEqual(ready[done["hash"]]["source"], "Hello there")
+        body = {"hashes": [done["hash"]], "review": [bad["hash"]], "version": 50, "sha256": "a" * 64, "url": f"{config.RELEASE_PREFIX}v50/{config.PAK_NAME}"}
+        self.assertEqual(self.client.post("/v1/ack", json=body, headers=AUTH).status_code, 200)
+        with db.connect() as con:
+            states = dict(con.execute("SELECT hash, status FROM strings WHERE hash IN (?, ?)", (done["hash"], bad["hash"])).fetchall())
+        self.assertEqual(states, {done["hash"]: "released", bad["hash"]: "review"})
+        self.assertNotIn(done["hash"], [r["hash"] for r in self.client.get("/v1/ready", headers=AUTH).json()["strings"]])
+
     def test_rejects_wrong_hash(self):
         item = {**line("Bad"), "hash": "0" * 64}
         self.assertEqual(self.submit("3.3.3.3", item).status_code, 400)

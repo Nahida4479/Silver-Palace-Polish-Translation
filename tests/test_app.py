@@ -12,12 +12,14 @@ import json
 from app import core
 from common import config, gamepak
 
+GITHUB_MANIFEST = core.github_manifest
+
 
 class AppTest(unittest.TestCase):
     def setUp(self):
-        patcher = mock.patch.object(config, "SERVER_URL", "https://serwer.test")
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (mock.patch.object(config, "SERVER_URL", "https://serwer.test"), mock.patch.object(core, "github_manifest", return_value=None)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_local_mode_skips_server(self):
         messages = []
@@ -27,6 +29,30 @@ class AppTest(unittest.TestCase):
             core.submit_missing(Path("."), messages.append)
         api.assert_not_called()
         self.assertIn("Tryb lokalny", messages[-1])
+
+    def test_github_release_manifest(self):
+        releases = [
+            {"tag_name": "app-v9", "assets": [{"name": "Spolszczenie.exe"}]},
+            {"tag_name": "v12", "draft": True, "assets": [{"name": config.PAK_NAME}, {"name": config.PAK_NAME + ".sha256"}]},
+            {"tag_name": "v11", "assets": [{"name": config.PAK_NAME}, {"name": config.PAK_NAME + ".sha256"}]},
+            {"tag_name": "v10", "assets": [{"name": config.PAK_NAME}, {"name": config.PAK_NAME + ".sha256"}]},
+        ]
+        calls = []
+
+        def fetch(url, limit):
+            calls.append(url)
+            return json.dumps(releases).encode() if url == core.RELEASES_URL else ("b" * 64 + "  x\n").encode()
+
+        with mock.patch.object(core, "fetch", fetch):
+            manifest = GITHUB_MANIFEST({})
+            self.assertEqual(manifest, {"version": 11, "sha256": "b" * 64, "url": f"{config.RELEASE_PREFIX}v11/{config.PAK_NAME}"})
+            self.assertTrue(core.valid_manifest(manifest))
+            calls.clear()
+            GITHUB_MANIFEST({"version": 11, "sha256": "c" * 64})
+            self.assertEqual(calls, [core.RELEASES_URL])
+        with mock.patch.object(core, "github_manifest", side_effect=OSError), mock.patch.object(core, "api", return_value={"x": 1}) as api:
+            self.assertEqual(core.latest_manifest({}), {"x": 1})
+            api.assert_called_once()
 
     def test_manifest_validation(self):
         good = {"version": 3, "sha256": "a" * 64, "url": f"{config.RELEASE_PREFIX}v3/{config.PAK_NAME}"}

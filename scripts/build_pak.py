@@ -62,9 +62,11 @@ def main():
     parser.add_argument("--local", action="store_true", help="skopiuj paczkę do aplikacji na tym komputerze (test bez serwera)")
     args = parser.parse_args()
 
-    pl_rows, hashes = read_csv(args.pl), []
+    pl_rows, hashes, review = read_csv(args.pl), [], []
     if args.pending:
-        pl_rows, hashes = merge(pl_rows, json.loads(args.pending.read_text(encoding="utf-8")).get("strings", []))
+        pending = json.loads(args.pending.read_text(encoding="utf-8"))
+        pl_rows, hashes = merge(pl_rows, pending.get("strings", []))
+        review = [h for h in pending.get("review", []) if isinstance(h, str) and HEX64.fullmatch(h)]
         write_csv(args.pl, pl_rows, PL_FIELDS)
     items = entries(pl_rows, read_csv(args.overrides))
     if not items:
@@ -77,7 +79,7 @@ def main():
         print(f"Skopiowano do {core.bundle_path()}: włącz napisy w aplikacji od nowa")
     if args.version:
         url = f"{config.RELEASE_PREFIX}v{args.version}/{config.PAK_NAME}"
-        ack = {"hashes": hashes, "version": args.version, "sha256": digest, "url": url}
+        ack = {"hashes": hashes, "version": args.version, "sha256": digest, "url": url, "review": review}
         (args.out / "ack.json").write_text(json.dumps(ack), encoding="utf-8")
 
 

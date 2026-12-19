@@ -67,6 +67,7 @@ class Ack(BaseModel):
     version: Annotated[int, Field(ge=1)]
     sha256: Hex
     url: Annotated[str, StringConstraints(max_length=512)]
+    review: Annotated[list[Hex], Field(max_length=config.MAX_RELEASE)] = []
 
 
 hits = defaultdict(deque)
@@ -152,7 +153,7 @@ def dispatch_if_needed():
     if not GITHUB_TOKEN:
         return
     with db.connect() as con:
-        waiting = con.execute("SELECT 1 FROM strings WHERE status = 'translated' LIMIT 1").fetchone()
+        waiting = con.execute("SELECT 1 FROM strings WHERE status IN ('translated', 'ready') LIMIT 1").fetchone()
         last = float(db.get_meta(con, "last_dispatch", "0"))
     if not waiting or time.time() - last < DISPATCH_INTERVAL:
         return
@@ -278,6 +279,16 @@ def pending():
     return {"strings": [dict(r) for r in rows]}
 
 
+@app.get("/v1/ready", dependencies=[Depends(require_secret)])
+def ready():
+    with db.connect() as con:
+        rows = con.execute(
+            "SELECT hash, namespace, key, source_crc, source FROM strings WHERE status = 'ready' ORDER BY created LIMIT ?",
+            (config.MAX_RELEASE,),
+        ).fetchall()
+    return {"strings": [dict(r) for r in rows]}
+
+
 @app.post("/v1/ack", dependencies=[Depends(require_secret)])
 def ack(body: Ack):
     expected = f"{config.RELEASE_PREFIX}v{body.version}/{config.PAK_NAME}"
@@ -289,8 +300,12 @@ def ack(body: Ack):
             raise HTTPException(409, "Starsza wersja niż aktualna")
         now = time.time()
         con.executemany(
-            "UPDATE strings SET status = 'released', updated = ? WHERE hash = ? AND status = 'translated'",
+            "UPDATE strings SET status = 'released', updated = ? WHERE hash = ? AND status IN ('translated', 'ready')",
             [(now, h) for h in body.hashes],
+        )
+        con.executemany(
+            "UPDATE strings SET status = 'review', updated = ? WHERE hash = ? AND status = 'ready'",
+            [(now, h) for h in body.review],
         )
         manifest = {
             "version": body.version,

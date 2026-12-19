@@ -31,7 +31,30 @@ Aplikacja sama szuka gry w bibliotekach Steama, jeśli jej nie znajdzie możesz 
 
 # System aktualizacji
 
-Po aktualizacji Silver Palace aplikacja wysyła na serwer nowo dodane teksty z gry, których nie ma jeszcze w paczce tłumaczeń. Serwer przyjmuje je dopiero wtedy, gdy zgłosi je co najmniej kilku różnych graczy (domyślnie 3), a potem tłumaczy je przez `DeepL` w ramach dziennego limitu znaków. Gdy tłumaczenia są gotowe, serwer uruchamia na GitHubie workflow. Workflow pobiera tłumaczenia z serwera następnie dopisuje je do `data/pl.csv` oraz buduje nową paczkę Spolszczenie.json i publikuje ją jako nowe wydanie (release) w repozytorium. Aplikacja sprawdza czy na serwerze znajduje się nowa wersja paczki, jeżeli tak to ją pobiera i weryfikuje sumę kontrolną. 
+Po aktualizacji Silver Palace aplikacja sama wysyła na serwer nowo wykryte teksty z gry, których nie ma jeszcze w paczce tłumaczeń (można to też zrobić przyciskiem **Wyślij nowe teksty**). Serwer przyjmuje je dopiero wtedy, gdy zgłosi je co najmniej kilku różnych graczy (domyślnie 3), a potem uruchamia na GitHubie workflow.
+
+Workflow pobiera nowe teksty z serwera i tłumaczy je za darmo przez Google Tłumacza (`deep-translator`), małymi paczkami, z przerwami i ponawianiem przy błędach. Imiona, nazwy z `data/nazwy.txt`, znaczniki i tekst w cudzysłowie są chronione przed tłumaczeniem. Potem Claude Sonnet sprawdza i poprawia tłumaczenia według zasad z `common/claude_review.py`, kontekstu z `data/kontekst.txt` i glosariusza. Gotowe teksty trafiają do `data/pl.csv`, a workflow buduje nową paczkę Spolszczenie.json i publikuje ją jako wydanie. Aplikacja co 2 minuty sprawdza na GitHubie, czy jest nowa wersja, pobiera ją i weryfikuje sumę kontrolną.
+
+Istniejące tłumaczenia z `data/pl.csv` i poprawki z `data/overrides.csv` nie są nadpisywane. Teksty, których nie udało się przetłumaczyć poprawnie, dostają na serwerze status `review` (`python -m server.admin list`).
+
+## Ustawienia tłumaczenia w GitHub Actions
+
+Sekrety (Settings > Secrets and variables > Actions > Secrets):
+
+- `ANTHROPIC_API_KEY`: klucz API do sprawdzania przez Claude. Bez niego zostaje samo tłumaczenie Google.
+- `DEEPL_API_KEY` (opcjonalnie): zapasowe tłumaczenie, gdy Google zablokuje zapytania.
+
+Zmienne (zakładka Variables), wszystkie opcjonalne:
+
+| Zmienna | Domyślnie | Znaczenie |
+|---|---|---|
+| `GOOGLE_MAX_CHARS` | 200000 | maks. znaków do Google na jedno uruchomienie, reszta w kolejnym |
+| `GOOGLE_DELAY` | 1 | sekundy przerwy między zapytaniami do Google |
+| `REVIEW_MAX_CHARS` | 60000 | maks. znaków sprawdzanych przez Claude na jedno uruchomienie |
+| `REVIEW_MAX_USD_RUN` | 0.5 | maks. koszt Claude na jedno uruchomienie (USD) |
+| `REVIEW_MAX_USD_MONTH` | 5 | maks. koszt Claude w miesiącu (USD), licznik w `data/claude_usage.json` |
+
+Warto też ustawić miesięczny limit wydatków w Anthropic Console.
 
 ## Budowanie aplikacji lokalnie
 
