@@ -37,6 +37,10 @@ Workflow pobiera nowe teksty z serwera i tłumaczy je za darmo przez Google Tłu
 
 Istniejące tłumaczenia z `data/pl.csv` i poprawki z `data/overrides.csv` nie są nadpisywane. Teksty, których nie udało się przetłumaczyć poprawnie, dostają na serwerze status `review` (`python -m server.admin list`).
 
+## Postać gracza: kobieta albo mężczyzna
+
+W aplikacji przycisk **Postać** przełącza między męską i kobiecą postacią gracza, a wybór zostaje zapamiętany po ponownym uruchomieniu. Domyślne tłumaczenie z `data/pl.csv` jest dla mężczyzny. Wersje kwestii dla kobiety trafiają do `data/pl_kobieta.csv` (kolumny `hash` i `text`, hash z `pl.csv`). Gdy kwestia nie ma wersji żeńskiej, aplikacja pokazuje zwykłą.
+
 ## Ustawienia tłumaczenia w GitHub Actions
 
 Sekrety (Settings > Secrets and variables > Actions > Secrets):

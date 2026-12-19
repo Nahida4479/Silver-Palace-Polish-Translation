@@ -128,8 +128,10 @@ def gui():
             self.buttons = [
                 self.subtitles_button,
                 self.button("Wyślij nowe teksty", lambda: self.run(self.do_submit), button_font),
+                self.button(self.player_text(), self.toggle_player, button_font),
                 self.button("Wskaż folder gry", self.pick, button_font),
             ]
+            self.player_button = self.buttons[2]
             self.bubbles = subtitles.Bubbles(self, family)
             self.note = c.create_text(0, 0, anchor="sw", text=DISCLAIMER, fill="#d9a3ad", font=font(9))
             link_font = font(13, "bold")
@@ -325,6 +327,20 @@ def gui():
             self.found.put([])
             self.set_status("Napisy zatrzymane.")
             self.log(f"Napisy zatrzymane: {friendly(error)}")
+
+        def player_text(self):
+            return "Postać: kobieta" if core.female_player() else "Postać: mężczyzna"
+
+        def toggle_player(self):
+            core.set_female_player(not core.female_player())
+            self.canvas.itemconfigure(self.player_button["label"], text=self.player_text())
+            self.log("Grasz kobiecą postacią." if core.female_player() else "Grasz męską postacią.")
+            if self.reader:
+                self.run(self.reload_subtitles)
+
+        def reload_subtitles(self):
+            if self.reader:
+                self.reader.matcher = subtitles.Matcher(core.subtitle_pairs(self.need_paks()))
 
         def do_submit(self):
             core.submit_missing(self.need_paks(), self.log)

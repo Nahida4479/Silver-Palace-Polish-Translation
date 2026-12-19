@@ -71,16 +71,31 @@ def english_rows(files):
                     yield name.removesuffix(".data"), id_, text
 
 
-def load_bundle(data):
+def valid_table(name, table):
+    return isinstance(name, str) and re.fullmatch(r"c_[a-z0-9_]{1,80}", name) and isinstance(table, dict)
+
+
+def load_bundle(data, female=False):
     bundle = json.loads(data)
     tables = bundle.get("tables") if isinstance(bundle, dict) else None
     if not isinstance(tables, dict):
         raise ValueError("Niepoprawna paczka tłumaczenia")
     for name, table in tables.items():
-        if not (isinstance(name, str) and re.fullmatch(r"c_[a-z0-9_]{1,80}", name) and isinstance(table, dict)):
+        if not valid_table(name, table):
             raise ValueError("Niepoprawna paczka tłumaczenia")
         for id_, entry in table.items():
             if not (id_.isdigit() and isinstance(entry, list) and len(entry) == 2
                     and isinstance(entry[0], int) and isinstance(entry[1], str) and len(entry[1]) <= config.MAX_SOURCE_CHARS * 2):
                 raise ValueError("Niepoprawna paczka tłumaczenia")
-    return tables
+    variant = bundle.get("female", {})
+    if not isinstance(variant, dict):
+        raise ValueError("Niepoprawna paczka tłumaczenia")
+    for name, table in variant.items():
+        if not valid_table(name, table) or name not in tables:
+            raise ValueError("Niepoprawna paczka tłumaczenia")
+        for id_, text in table.items():
+            if not (id_ in tables[name] and isinstance(text, str) and 0 < len(text) <= config.MAX_SOURCE_CHARS * 2):
+                raise ValueError("Niepoprawna paczka tłumaczenia")
+    if not female:
+        return tables
+    return {name: {id_: [entry[0], variant.get(name, {}).get(id_, entry[1])] for id_, entry in table.items()} for name, table in tables.items()}

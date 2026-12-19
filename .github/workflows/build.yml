@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [data/pl.csv, data/overrides.csv]
+    paths: [data/pl.csv, data/overrides.csv, data/pl_kobieta.csv]
 
 concurrency:
   group: build-translation

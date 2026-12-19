@@ -287,8 +287,18 @@ def sync(log, quiet=False):
     return True
 
 
+def female_player():
+    return load_state().get("player") == "female"
+
+
+def set_female_player(female):
+    state = load_state()
+    state["player"] = "female" if female else "male"
+    save_state(state)
+
+
 def load_tables():
-    return gamepak.load_bundle(bundle_path().read_bytes()) if bundle_path().is_file() else {}
+    return gamepak.load_bundle(bundle_path().read_bytes(), female_player()) if bundle_path().is_file() else {}
 
 
 DIALOGUE_GROUPS = {"1145", "1530", "1531", "1533", "1540", "1560", "1570", "1580", "1590", "1750", "1751", "1752",

@@ -54,6 +54,14 @@ class AppTest(unittest.TestCase):
             self.assertEqual(core.latest_manifest({}), {"x": 1})
             api.assert_called_once()
 
+    def test_player_choice_is_remembered(self):
+        self.assertFalse(core.female_player())
+        core.set_female_player(True)
+        self.assertTrue(core.female_player())
+        self.assertEqual(core.load_state()["player"], "female")
+        core.set_female_player(False)
+        self.assertFalse(core.female_player())
+
     def test_manifest_validation(self):
         good = {"version": 3, "sha256": "a" * 64, "url": f"{config.RELEASE_PREFIX}v3/{config.PAK_NAME}"}
         self.assertTrue(core.valid_manifest(good))
