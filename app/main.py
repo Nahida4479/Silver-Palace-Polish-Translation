@@ -74,7 +74,7 @@ def short_path(path, keep=2):
     return str(path) if len(parts) <= keep + 1 else str(Path("…", *parts[-keep:]))
 
 
-def gui():
+def gui(auto_subtitles=False):
     import tkinter as tk
     from tkinter import filedialog
     from tkinter import font as tkfont
@@ -110,6 +110,8 @@ def gui():
             self.size = None
             self.photo = None
             self.reader = None
+            self.auto_pending = auto_subtitles
+            self.next_check = 0
             self.found = queue.Queue()
             self.reported = set()
             self.blank_requests = queue.Queue()
@@ -244,20 +246,26 @@ def gui():
                     self.arrange()
                 else:
                     self.toast(text)
+            if self.auto_pending and time.monotonic() >= self.next_check and not self.lock.locked():
+                self.next_check = time.monotonic() + 5
+                if subtitles.GameWindow().poll():
+                    self.toggle_subtitles()
             found = None
             while not self.found.empty():
-                found = self.found.get()
+                owner, result = self.found.get()
+                if owner is self.reader:
+                    found = result
             if found is not None:
                 found = found if self.reader else []
-                self.bubbles.show([f for f in found if not f[0].startswith(subtitles.MISSING)])
-                new_missing = [text for text, _, _ in found if text.startswith(subtitles.MISSING) and text not in self.reported]
+                self.bubbles.show([f for f in found if not f[0][0].startswith(subtitles.MISSING)])
+                new_missing = [text for (text, _, _), _, _ in found if text.startswith(subtitles.MISSING) and text not in self.reported]
                 if new_missing:
                     self.reported.update(new_missing)
                     self.auto_submit()
             while not self.blank_requests.empty():
                 hidden, done = self.blank_requests.get()
                 self.bubbles.blank(hidden)
-                self.after(80, done.set) if hidden else done.set()
+                self.after(80, done.set) if hidden and self.bubbles.shown else done.set()
             self.canvas.itemconfigure(self.subtitles_button["label"], text="Wyłącz napisy" if self.reader else "Włącz napisy")
             for item in self.buttons:
                 item["paint"]()
@@ -296,6 +304,7 @@ def gui():
                 core.submit_missing(paks, self.log, quiet=True)
 
         def toggle_subtitles(self):
+            self.auto_pending = False
             if self.reader:
                 self.reader.stop()
                 self.reader = None
@@ -308,7 +317,10 @@ def gui():
                 matcher = subtitles.Matcher(core.subtitle_pairs(self.need_paks()), core.female_player())
                 if not matcher.translated:
                     raise ValueError("Brak przetłumaczonych tekstów fabuły dla tej wersji gry.")
-                self.reader = subtitles.Reader(matcher, self.found.put, self.subtitles_failed, self.blank, lambda: self.bubbles.excluded)
+                reader = subtitles.Reader(matcher, lambda result: self.found.put((reader, result)),
+                                          lambda error: self.subtitles_failed(reader, error),
+                                          self.blank, lambda: self.bubbles.excluded)
+                self.reader = reader
                 self.reader.start()
                 self.set_status(f"Napisy włączone ({matcher.translated} przetłumaczonych kwestii).")
                 self.log("Napisy włączone. Gra musi działać w oknie albo w oknie bez ramki.")
@@ -316,15 +328,17 @@ def gui():
             self.run(job)
 
         def blank(self, hidden):
-            if self.bubbles.excluded or not self.bubbles.shown:
+            if self.bubbles.excluded and not self.bubbles.hidden:
                 return
             done = threading.Event()
             self.blank_requests.put((hidden, done))
-            done.wait(1)
+            return done.wait(1)
 
-        def subtitles_failed(self, error):
+        def subtitles_failed(self, reader, error):
+            if self.reader is not reader:
+                return
             self.reader = None
-            self.found.put([])
+            self.found.put((None, []))
             self.set_status("Napisy zatrzymane.")
             self.log(f"Napisy zatrzymane: {friendly(error)}")
 
@@ -339,8 +353,9 @@ def gui():
                 self.run(self.reload_subtitles)
 
         def reload_subtitles(self):
-            if self.reader:
-                self.reader.matcher = subtitles.Matcher(core.subtitle_pairs(self.need_paks()), core.female_player())
+            reader = self.reader
+            if reader:
+                reader.matcher = subtitles.Matcher(core.subtitle_pairs(self.need_paks()), core.female_player())
 
         def do_submit(self):
             core.submit_missing(self.need_paks(), self.log)
@@ -354,7 +369,9 @@ def gui():
         def periodic(self):
             paks = self.need_paks()
             if (core.poll(self.log) or core.due_sync()) and core.sync(self.log, quiet=True) and self.reader:
-                self.reader.matcher = subtitles.Matcher(core.subtitle_pairs(paks), core.female_player())
+                reader = self.reader
+                if reader:
+                    reader.matcher = subtitles.Matcher(core.subtitle_pairs(paks), core.female_player())
             state = core.load_state()
             if gamepak.repak_path() and (state.get("unsent") or core.game_build(paks) != state.get("game_build")):
                 core.submit_missing(paks, self.log, quiet=True)
@@ -383,10 +400,11 @@ def main():
     parser = argparse.ArgumentParser(prog="Spolszczenie", description=APP_TITLE)
     parser.add_argument("--sync", action="store_true", help="tylko synchronizacja, bez okna")
     parser.add_argument("--wrap", nargs=argparse.REMAINDER, help="pobierz tłumaczenie, potem uruchom podane polecenie (Steam/Heroic/Lutris); napisy włącza się w oknie programu")
+    parser.add_argument("--auto-subtitles", action="store_true", help="włącz napisy po wykryciu aktywnej gry")
     args = parser.parse_args()
     if args.sync or args.wrap:
         sys.exit(headless(args.wrap))
-    gui()
+    gui(args.auto_subtitles)
 
 
 if __name__ == "__main__":

@@ -29,7 +29,17 @@ Napisy działają w osobnych wątkach niż gra, więc gra i okno aplikacji nie p
 
 ## Steam + Proton (Linux)
 
-Aplikacja sama szuka gry w bibliotekach Steama, jeśli jej nie znajdzie możesz samemu dodać folder gry za pomocą opcji **Wskaż folder gry**. 
+W terminalu sesji graficznej uruchom poniższe polecenie bez `sudo`. Potrzebujesz Bash, curl, Pythona 3, sha256sum, xdotool, libXfixes i systemd z obsługą `graphical-session.target`.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Nahida4479/Silver-Palace-Polish-Translation/main/scripts/install-linux.sh | bash
+```
+
+Instalator sprawdza sumę SHA-256, zapisuje aplikację w `~/.local/bin`, uruchamia ją i włącza autostart przy logowaniu do sesji graficznej. Ponowne wykonanie polecenia aktualizuje aplikację i uruchamia ją ponownie.
+
+Aplikacja szuka gry w bibliotekach Steama. Jeśli jej nie znajdzie, kliknij **Wskaż folder gry**. Usługa używa opcji `--auto-subtitles` i włącza napisy po wykryciu aktywnego okna gry w X11. Na Waylandzie wykrywanie okna i kliknięć może nie działać. Napisy możesz też włączyć ręcznie przyciskiem **Włącz napisy**. Zielony przycisk **Wyłącz napisy** zatrzymuje tłumaczenie.
+
+Aby zatrzymać aplikację i wyłączyć autostart, wykonaj `systemctl --user disable --now silver-palace-pl.service`.
 
 # System aktualizacji
 

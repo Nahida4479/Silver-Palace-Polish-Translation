@@ -9,9 +9,9 @@ from app.theme import rounded
 DEBUG = bool(os.environ.get("SPOLSZCZENIE_DEBUG"))
 ROI = (0.05, 0.60, 0.95, 1.0)  # gdzie zwykle jest tekst dialogu: ułamki okna gry (x1, y1, x2, y2)
 CAPTURE_INTERVAL = 0.08
-SLOW_INTERVAL = 0.7
+SLOW_INTERVAL = 0.32
 FULL_EVERY = 1.0
-MISS_LIMIT = 4
+MISS_LIMIT = 1
 DET_SIDE = 1280
 OCR_THREADS = 2
 STILL = 4
@@ -75,7 +75,7 @@ class Matcher:
         """Kwestie idą po kolei: początek tekstu, który gra dopiero pisze, rozpoznajemy po następnych kwestiach."""
         if self.cursor < 0 or len(k) < PARTIAL_MIN:
             return None
-        for cand in self.order[self.cursor + 1:self.cursor + 1 + LOOKAHEAD]:
+        for cand in self.order[self.cursor:self.cursor + 1 + LOOKAHEAD]:
             if len(cand) > len(k) and cand.startswith(k):
                 return cand
         return None
@@ -93,11 +93,18 @@ class Matcher:
             return (self.exact[hit[0]], hit[1], hit[0], False) if hit else None
         return None
 
-    def translate(self, lines, span=None):
+    def translate(self, lines, span=None, details=False):
         found = []
         for i in range(len(lines)):
             for n in range(1, min(MAX_JOIN, len(lines) - i) + 1):
                 hit = self.find(" ".join(t for t, _ in lines[i:i + n]))
+                if details and not hit and self.cursor < 0:
+                    prefix = key(" ".join(t for t, _ in lines[i:i+n]))
+                    if len(prefix) >= PARTIAL_MIN:
+                        candidates = (k for k in self.long if k.startswith(prefix))
+                        first = next(candidates, None)
+                        if first and next(candidates, None) is None:
+                            hit = self.exact[first], 100, first, True
                 if hit:
                     found.append((hit[1], n, i, hit[0], hit[2], hit[3]))
         out, used = [], set()
@@ -106,8 +113,11 @@ class Matcher:
                 used.update(range(i, i + n))
                 boxes = [b for _, b in lines[i:i + n]]
                 box = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
-                if partial and span:
+                if partial and span and not details:
                     box = (box[0], box[1], max(box[2], span[1]), box[3])
+                if details:
+                    visible = len(key(" ".join(t for t, _ in lines[i:i+n])))
+                    text = (text, k, min(1, visible / len(k)) if partial else 1)
                 out.append((i, text, box, sum(b[3] - b[1] for b in boxes) / n, k))
         out.sort(key=lambda o: o[0])
         if out:
@@ -116,7 +126,7 @@ class Matcher:
 
 
 class GameWindow:
-    """Finds the focused Silver Palace window. poll() -> False (game not focused), None (unknown: use the screen) or (x, y, w, h)."""
+    """Finds the focused Silver Palace window. poll() -> False (game not focused), None (unknown: pause capture) or (x, y, w, h)."""
 
     def __init__(self):
         self.linux_ok = sys.platform != "win32"
@@ -248,7 +258,7 @@ class Reader(threading.Thread):
         try:
             import time
             import mss
-            threading.Thread(target=self.ocr_loop, daemon=True).start()
+            started = False
             last_roi = last_full = None
             last_grab, failures = 0.0, 0
             with mss.mss() as sct:
@@ -257,19 +267,22 @@ class Reader(threading.Thread):
                     if DEBUG and rect != getattr(self, "_rect", 0):
                         self._rect = rect
                         print(f"OKNO GRY: {rect} (False = aktywne okno to nie gra, None = nieznane)", flush=True)
-                    if rect is False:
+                    if not rect:
                         if self.showing:
                             self.emit([])
                         last_roi = last_full = None
-                        self.stopped.wait(0.3)
+                        self.stopped.wait(1)
                         continue
+                    if not started:
+                        threading.Thread(target=self.ocr_loop, daemon=True).start()
+                        started = True
                     if self.showing and not self.excluded() and time.monotonic() - last_grab < SLOW_INTERVAL:
                         self.stopped.wait(CAPTURE_INTERVAL)
                         continue
                     last_grab = time.monotonic()
-                    if self.blank and self.showing:
-                        self.blank(True)
                     try:
+                        if self.blank and self.blank(True) is False:
+                            continue
                         frame, origin = self.grab(sct, rect)
                         failures = 0
                         if DEBUG and not frame.any():
@@ -281,7 +294,7 @@ class Reader(threading.Thread):
                         self.stopped.wait(1)
                         continue
                     finally:
-                        if self.blank and self.showing:
+                        if self.blank:
                             self.blank(False)
                     h, w = frame.shape[:2]
                     box = (int(w * ROI[0]), int(h * ROI[1]), int(w * ROI[2]), int(h * ROI[3]))
@@ -315,7 +328,7 @@ class Reader(threading.Thread):
         self.seen += len(lines)
         if DEBUG:
             print(f"OCR {image.shape[1]}x{image.shape[0]}: {[t for t, _ in lines]}", flush=True)
-        return self.matcher.translate(lines, span)
+        return self.matcher.translate(lines, span, details=True)
 
     def ocr_loop(self):
         try:
@@ -339,7 +352,7 @@ class Reader(threading.Thread):
                     full_cost = last_full - now
                 if self.stopped.is_set() or not ran:
                     continue
-                if found:
+                if found and self.game.poll():
                     misses = 0
                     self.emit(found)
                 else:
@@ -356,6 +369,46 @@ class Bubbles:
     def __init__(self, root, family):
         self.root, self.family, self.pool, self.shown = root, family, [], []
         self.excluded = sys.platform == "win32"
+        self.hidden = self.pressed = False
+        self.progress = {}
+        self.timer = None
+        self.display = None
+        if not self.excluded:
+            import ctypes as c
+            try:
+                self.x = c.CDLL("libX11.so.6")
+                self.fix = c.CDLL("libXfixes.so.3")
+                self.x.XOpenDisplay.restype = c.c_void_p
+                self.display = c.c_void_p(self.x.XOpenDisplay(None))
+            except OSError:
+                pass
+
+    def left_down(self):
+        import ctypes as c
+        if sys.platform == "win32":
+            return bool(c.windll.user32.GetAsyncKeyState(1) & 0x8000)
+        if self.display:
+            values = [c.c_ulong() for _ in range(7)]
+            self.x.XQueryPointer(self.display, self.root.winfo_id(), *(c.byref(v) for v in values))
+            return bool(values[-1].value & 256)
+        return False
+
+    def animate(self):
+        if not self.shown:
+            return
+        down = self.left_down()
+        for (_, canvas), ((text, source, fraction), _, _) in zip(self.pool, self.shown):
+            count = self.progress.get(source, 0)
+            target = max(1, round(len(text) * fraction))
+            if down and not self.pressed:
+                count = len(text)
+            elif count < target:
+                count += max(1, (target - count) // 6)
+            self.progress[source] = count
+            canvas.itemconfigure("translation", text=text[:count])
+        self.pressed = down
+        self.timer = self.root.after(20, self.animate)
+
 
     def make(self):
         import tkinter as tk
@@ -375,37 +428,55 @@ class Bubbles:
             user32.SetWindowLongW(hwnd, -20, user32.GetWindowLongW(hwnd, -20) | 0x80000 | 0x20 | 0x80 | 0x08000000)
             if not user32.SetWindowDisplayAffinity(hwnd, 0x11):
                 self.excluded = False
+        elif self.display:
+            win.update_idletasks()
+            region = self.fix.XFixesCreateRegion(self.display, None, 0)
+            for xid in (win.winfo_id(), int(win.frame(), 0)):
+                self.fix.XFixesSetWindowShapeRegion(self.display, xid, 2, 0, 0, region)
+            self.fix.XFixesDestroyRegion(self.display, region)
+            self.x.XFlush(self.display)
         return win, canvas
 
     def draw(self, win, canvas, text, box, line_h):
         x1, y1, x2, y2 = box
         pad = max(6, int(line_h * 0.3))
         canvas.delete("all")
-        item = canvas.create_text(pad, pad, anchor="nw", text=text, fill=TEXT, width=max(x2 - x1, 160),
+        item = canvas.create_text(pad, pad, anchor="nw", tags="translation", text=text, fill=TEXT, width=max(x2 - x1, 160),
                                   font=(self.family, -max(13, int(line_h * 0.7)), "bold"))
         w = int(max(canvas.bbox(item)[2], x2 - x1) + pad * 2)
         h = int(max(canvas.bbox(item)[3], y2 - y1) + pad * 2)
         canvas.configure(width=w, height=h)
         canvas.tag_lower(canvas.create_polygon(rounded(1, 1, w - 1, h - 1, min(18, h // 2)), smooth=True, fill=RED, outline=BORDER, width=2))
         win.geometry(f"{w}x{h}+{int(x1 - pad)}+{int(y1 - pad)}")
-        win.deiconify()
-        win.lift()
+        if not self.hidden:
+            win.deiconify()
+            win.lift()
 
     def show(self, found):
-        if [t for t, _, _ in found] == [t for t, _, _ in self.shown]:
+        if found == self.shown:
             return
+        start = not self.shown and found
+        self.progress = {src: self.progress.get(src, 0) for (_, src, _), _, _ in found}
         self.shown = found
         while len(self.pool) < len(found):
             self.pool.append(self.make())
-        for (win, canvas), (text, box, line_h) in zip(self.pool, found):
+        for (win, canvas), ((text, src, _), box, line_h) in zip(self.pool, found):
             self.draw(win, canvas, text, box, line_h)
+            canvas.itemconfigure("translation", text=text[:self.progress[src]])
         for win, _ in self.pool[len(found):]:
             win.withdraw()
+        if not found and self.timer is not None:
+            self.root.after_cancel(self.timer)
+            self.timer = None
+        if start:
+            self.pressed = self.left_down()
+            self.animate()
 
     def hide(self):
         self.show([])
 
     def blank(self, hidden):
+        self.hidden = hidden
         for win, _ in self.pool[:len(self.shown)]:
             if hidden:
                 win.withdraw()
