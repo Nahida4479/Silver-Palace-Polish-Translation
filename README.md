@@ -25,6 +25,8 @@
 
 Odpal pobrany z [najnowszego release](https://github.com/Nahida4479/Silver-Palace-Polish-Translation/releases/latest) plik `.exe`, podaj ścieżkę do gry (jeżeli nie została automatycznie wykryta) i kliknij **Włącz napisy**.
 
+Napisy działają w osobnych wątkach (zrzut `mss`, OCR `rapidocr_onnxruntime`), więc gra i okno aplikacji się nie zacinają. Najpierw skanowany jest dolny fragment okna gry, gdzie zwykle są dialogi (`ROI` w `app/subtitles.py`), a gdy tam nic nie pasuje, całe okno. Chmurka pokazuje się tylko, gdy okno Silver Palace jest aktywne. Ponieważ kwestie idą po kolei, tłumaczenie następnej linii pojawia się już po kilku pierwszych literach, zanim gra dopisze resztę.
+
 ## Steam + Proton (Linux)
 
 Aplikacja sama szuka gry w bibliotekach Steama, jeśli jej nie znajdzie możesz samemu dodać folder gry za pomocą opcji **Wskaż folder gry**. 

@@ -1,13 +1,21 @@
+import queue
 import re
 import sys
 import threading
 
 from app.theme import rounded
 
-INTERVAL = 1.0
+ROI = (0.05, 0.60, 0.95, 1.0)  # gdzie zwykle jest tekst dialogu: ułamki okna gry (x1, y1, x2, y2)
+CAPTURE_INTERVAL = 0.08
+SLOW_INTERVAL = 0.7
+FULL_EVERY = 1.0
+MISS_LIMIT = 4
+DET_SIDE = 1280
 OCR_THREADS = 2
 STILL = 4
 MAX_JOIN = 4
+PARTIAL_MIN = 5
+LOOKAHEAD = 4
 RED, BORDER, TEXT = "#a3122a", "#ff5c77", "#ffffff"
 KEY = "#010203"
 VARIANT = re.compile(r'<InputTypeOnly Type="Keyboard">(.*?)</InputTypeOnly>', re.S)
@@ -42,120 +50,274 @@ MISSING = "\0"
 
 class Matcher:
     def __init__(self, pairs, female=False):
+        cleaned = [(clean(en, female), pl) for en, pl in pairs]
         self.exact = {}
-        for en, pl in sorted(pairs, key=lambda pair: (pair[1] is None, "{" in pair[0])):
-            source = clean(en, female)
+        for source, pl in sorted(cleaned, key=lambda pair: (pair[1] is None, "{" in pair[0])):
             k = key(source)
             if len(source.split()) >= 2 and len(k) >= 3:
                 self.exact.setdefault(k, clean(pl, female) if pl is not None else MISSING + source)
+        self.order, self.pos = [], {}
+        for source, _ in cleaned:
+            k = key(source)
+            if k in self.exact and k not in self.pos:
+                self.pos[k] = len(self.order)
+                self.order.append(k)
         self.long = [k for k in self.exact if len(k) >= 8]
         self.translated = sum(not v.startswith(MISSING) for v in self.exact.values())
+        self.cursor = -1
 
     def __len__(self):
         return len(self.exact)
 
+    def predict(self, k):
+        """Kwestie idą po kolei: początek tekstu, który gra dopiero pisze, rozpoznajemy po następnych kwestiach."""
+        if self.cursor < 0 or len(k) < PARTIAL_MIN:
+            return None
+        for cand in self.order[self.cursor + 1:self.cursor + 1 + LOOKAHEAD]:
+            if len(cand) > len(k) and cand.startswith(k):
+                return cand
+        return None
+
     def find(self, text):
         k = key(text)
         if k in self.exact:
-            return self.exact[k], 101
+            return self.exact[k], 101, k, False
+        cand = self.predict(k)
+        if cand:
+            return self.exact[cand], 100, cand, True
         if len(k) >= 8 and self.long:
             from rapidfuzz import fuzz, process
             hit = process.extractOne(k, self.long, scorer=fuzz.ratio, score_cutoff=88)
-            return (self.exact[hit[0]], hit[1]) if hit else None
+            return (self.exact[hit[0]], hit[1], hit[0], False) if hit else None
         return None
 
-    def translate(self, lines):
+    def translate(self, lines, span=None):
         found = []
         for i in range(len(lines)):
             for n in range(1, min(MAX_JOIN, len(lines) - i) + 1):
                 hit = self.find(" ".join(t for t, _ in lines[i:i + n]))
                 if hit:
-                    found.append((hit[1], n, i, hit[0]))
+                    found.append((hit[1], n, i, hit[0], hit[2], hit[3]))
         out, used = [], set()
-        for _, n, i, text in sorted(found, key=lambda f: (-f[0], -f[1])):
+        for _, n, i, text, k, partial in sorted(found, key=lambda f: (-f[0], -f[1])):
             if used.isdisjoint(range(i, i + n)):
                 used.update(range(i, i + n))
                 boxes = [b for _, b in lines[i:i + n]]
                 box = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
-                out.append((i, text, box, sum(b[3] - b[1] for b in boxes) / n))
-        return [(text, box, h) for _, text, box, h in sorted(out)]
+                if partial and span:
+                    box = (box[0], box[1], max(box[2], span[1]), box[3])
+                out.append((i, text, box, sum(b[3] - b[1] for b in boxes) / n, k))
+        out.sort(key=lambda o: o[0])
+        if out:
+            self.cursor = self.pos.get(out[-1][4], self.cursor)
+        return [(text, box, h) for _, text, box, h, _ in out]
+
+
+class GameWindow:
+    """Finds the focused Silver Palace window. poll() -> False (game not focused), None (unknown: use the screen) or (x, y, w, h)."""
+
+    def __init__(self):
+        self.linux_ok = sys.platform != "win32"
+
+    @staticmethod
+    def is_game(title):
+        name = re.sub(r"[^a-z0-9]", "", title.lower())
+        return "silverpalace" in name and "spolszczenie" not in name
+
+    def poll(self):
+        return self.windows() if sys.platform == "win32" else self.linux()
+
+    def windows(self):
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd or user32.IsIconic(hwnd):
+            return False
+        title = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(hwnd, title, 256)
+        if not self.is_game(title.value):
+            return False
+        rect, origin = wintypes.RECT(), wintypes.POINT(0, 0)
+        user32.GetClientRect(hwnd, ctypes.byref(rect))
+        user32.ClientToScreen(hwnd, ctypes.byref(origin))
+        return (origin.x, origin.y, rect.right, rect.bottom) if rect.right > 64 and rect.bottom > 64 else False
+
+    def linux(self):
+        if not self.linux_ok:
+            return None
+        import subprocess
+        try:
+            out = subprocess.run(["xdotool", "getactivewindow", "getwindowname", "getwindowgeometry", "--shell"],
+                                 capture_output=True, text=True, timeout=2)
+        except (OSError, subprocess.SubprocessError):
+            self.linux_ok = False
+            return None
+        if out.returncode != 0:
+            self.linux_ok = out.stderr.strip() == "" or "BadWindow" in out.stderr
+            return None if not self.linux_ok else False
+        lines = out.stdout.splitlines()
+        if not lines or not self.is_game(lines[0]):
+            return False
+        geo = dict(line.split("=", 1) for line in lines[1:] if "=" in line)
+        try:
+            x, y, w, h = (int(geo[k]) for k in ("X", "Y", "WIDTH", "HEIGHT"))
+        except (KeyError, ValueError):
+            return None
+        return (x, y, w, h) if w > 64 and h > 64 else False
 
 
 class Reader(threading.Thread):
+    """Two threads: capture (mss, change detection) and OCR (ROI first, whole window as a fallback).
+    The UI thread only receives finished results through on_text."""
 
-    def __init__(self, matcher, on_text, on_error, blank=None):
+    def __init__(self, matcher, on_text, on_error, blank=None, excluded=None):
         super().__init__(daemon=True)
         self.matcher, self.on_text, self.on_error = matcher, on_text, on_error
-        self.blank = blank
+        self.blank, self.excluded = blank, excluded or (lambda: True)
         self.stopped = threading.Event()
+        self.jobs = queue.Queue(maxsize=1)
+        self.showing = False
+        self.seen = 0
+        self.game = GameWindow()
 
     def stop(self):
         self.stopped.set()
 
     @staticmethod
-    def lines(result):
+    def lines(result, ox=0, oy=0):
         found = []
-        for box, text in zip(result.boxes if result.boxes is not None else [], result.txts or []):
+        for box, text, *_ in result or []:
             xs, ys = [float(p[0]) for p in box], [float(p[1]) for p in box]
             x1, x2 = min(xs), max(xs)
             speaker = SPEAKER.match(text)
             if speaker and len(text) > speaker.end():
                 x1 += (x2 - x1) * speaker.end() / len(text)
                 text = text[speaker.end():]
-            found.append((round(min(ys) / 12), min(xs), text, (x1, min(ys), x2, max(ys))))
+            found.append((round(min(ys) / 12), min(xs), text, (x1 + ox, min(ys) + oy, x2 + ox, max(ys) + oy)))
         return [(text, box) for _, _, text, box in sorted(found)]
-
-    def grab(self):
-        from PIL import ImageGrab
-        if self.blank:
-            self.blank(True)
-        try:
-            return ImageGrab.grab()
-        finally:
-            if self.blank:
-                self.blank(False)
 
     @staticmethod
     def thumb(image):
         import numpy as np
-        w, h = image.size
-        return np.asarray(image.convert("L").resize((max(16, w // 8 // 16 * 16), max(16, h // 8 // 16 * 16))), dtype=np.int16)
+        h, w = image.shape[0] // 4 // 16 * 16, image.shape[1] // 4 // 16 * 16
+        return image[:h * 4:4, :w * 4:4, :3].astype(np.int16).sum(axis=2) // 3 if h >= 16 and w >= 16 else None
 
     @staticmethod
     def changed(old, new):
-        if old is None or old.shape != new.shape:
+        if old is None or new is None or old.shape != new.shape:
             return True
         diff = abs(new - old)
         h, w = diff.shape
         return diff.reshape(h // 16, 16, w // 16, 16).mean(axis=(1, 3)).max() >= STILL
 
+    def emit(self, found):
+        self.showing = bool(found)
+        self.on_text(found)
+
+    def grab(self, sct, rect):
+        import numpy as np
+        region = {"left": rect[0], "top": rect[1], "width": rect[2], "height": rect[3]} if rect else sct.monitors[1]
+        shot = sct.grab(region)
+        return np.asarray(shot), (shot.left, shot.top)
+
     def run(self):
         try:
             import time
-            import numpy as np
-            from rapidocr import RapidOCR
-            engine = RapidOCR(params={"EngineConfig.onnxruntime.intra_op_num_threads": OCR_THREADS,
-                                      "EngineConfig.onnxruntime.inter_op_num_threads": 1})
-            last, failures = None, 0
-            while not self.stopped.is_set():
-                start = time.monotonic()
-                try:
-                    image = self.grab()
-                    failures = 0
-                except OSError:
-                    failures += 1
-                    if failures >= 5:
-                        raise
-                    self.stopped.wait(2)
-                    continue
-                small = self.thumb(image)
-                if self.changed(last, small):
-                    result = engine(np.asarray(image.convert("RGB")))
-                    if not self.stopped.is_set():
-                        self.on_text(self.matcher.translate(self.lines(result)))
-                last = small
-                self.stopped.wait(max(INTERVAL, 2 * (time.monotonic() - start)))
+            import mss
+            threading.Thread(target=self.ocr_loop, daemon=True).start()
+            last_roi = last_full = None
+            last_grab, failures = 0.0, 0
+            with mss.mss() as sct:
+                while not self.stopped.is_set():
+                    rect = self.game.poll()
+                    if rect is False:
+                        if self.showing:
+                            self.emit([])
+                        last_roi = last_full = None
+                        self.stopped.wait(0.3)
+                        continue
+                    if self.showing and not self.excluded() and time.monotonic() - last_grab < SLOW_INTERVAL:
+                        self.stopped.wait(CAPTURE_INTERVAL)
+                        continue
+                    last_grab = time.monotonic()
+                    if self.blank and self.showing:
+                        self.blank(True)
+                    try:
+                        frame, origin = self.grab(sct, rect)
+                        failures = 0
+                    except Exception:
+                        failures += 1
+                        if failures >= 5:
+                            raise
+                        self.stopped.wait(1)
+                        continue
+                    finally:
+                        if self.blank and self.showing:
+                            self.blank(False)
+                    h, w = frame.shape[:2]
+                    box = (int(w * ROI[0]), int(h * ROI[1]), int(w * ROI[2]), int(h * ROI[3]))
+                    roi = self.thumb(frame[box[1]:box[3], box[0]:box[2]])
+                    full = self.thumb(frame)
+                    roi_changed, full_changed = self.changed(last_roi, roi), self.changed(last_full, full)
+                    last_roi, last_full = roi, full
+                    if roi_changed or full_changed:
+                        try:
+                            self.jobs.get_nowait()
+                        except queue.Empty:
+                            pass
+                        self.jobs.put((frame, origin, box, roi_changed, full_changed))
+                    self.stopped.wait(CAPTURE_INTERVAL)
         except Exception as error:
+            self.stopped.set()
+            self.on_error(error)
+
+    def load_engine(self):
+        from rapidocr_onnxruntime import RapidOCR
+        try:
+            return RapidOCR(intra_op_num_threads=OCR_THREADS, inter_op_num_threads=1,
+                            det_limit_side_len=DET_SIDE, det_limit_type="max")
+        except Exception:
+            return RapidOCR()
+
+    def read(self, engine, image, ox, oy, span):
+        import numpy as np
+        result, _ = engine(np.ascontiguousarray(image[:, :, :3]), use_cls=False)
+        lines = self.lines(result, ox, oy)
+        self.seen += len(lines)
+        return self.matcher.translate(lines, span)
+
+    def ocr_loop(self):
+        try:
+            import time
+            engine = self.load_engine()
+            misses, last_full, full_cost = 0, 0.0, 0.0
+            while not self.stopped.is_set():
+                try:
+                    frame, (ox, oy), box, roi_changed, full_changed = self.jobs.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                found, ran, self.seen = [], False, 0
+                if roi_changed:
+                    ran = True
+                    found = self.read(engine, frame[box[1]:box[3], box[0]:box[2]], ox + box[0], oy + box[1], (ox + box[0], ox + box[2]))
+                now = time.monotonic()
+                if not found and not self.showing and full_changed and now - last_full >= max(FULL_EVERY, 3 * full_cost):
+                    ran = True
+                    found = self.read(engine, frame, ox, oy, (ox + frame.shape[1] * ROI[0], ox + frame.shape[1] * ROI[2]))
+                    last_full = time.monotonic()
+                    full_cost = last_full - now
+                if self.stopped.is_set() or not ran:
+                    continue
+                if found:
+                    misses = 0
+                    self.emit(found)
+                else:
+                    misses += 1
+                    if self.showing and (misses >= MISS_LIMIT or not self.seen):
+                        self.emit([])
+        except Exception as error:
+            self.stopped.set()
             self.on_error(error)
 
 
@@ -180,7 +342,7 @@ class Bubbles:
             win.update_idletasks()
             user32 = ctypes.windll.user32
             hwnd = user32.GetParent(win.winfo_id())
-            user32.SetWindowLongW(hwnd, -20, user32.GetWindowLongW(hwnd, -20) | 0x80000 | 0x20)
+            user32.SetWindowLongW(hwnd, -20, user32.GetWindowLongW(hwnd, -20) | 0x80000 | 0x20 | 0x80 | 0x08000000)
             if not user32.SetWindowDisplayAffinity(hwnd, 0x11):
                 self.excluded = False
         return win, canvas

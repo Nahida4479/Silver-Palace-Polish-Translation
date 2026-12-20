@@ -308,7 +308,7 @@ def gui():
                 matcher = subtitles.Matcher(core.subtitle_pairs(self.need_paks()), core.female_player())
                 if not matcher.translated:
                     raise ValueError("Brak przetłumaczonych tekstów fabuły dla tej wersji gry.")
-                self.reader = subtitles.Reader(matcher, self.found.put, self.subtitles_failed, self.blank)
+                self.reader = subtitles.Reader(matcher, self.found.put, self.subtitles_failed, self.blank, lambda: self.bubbles.excluded)
                 self.reader.start()
                 self.set_status(f"Napisy włączone ({matcher.translated} przetłumaczonych kwestii).")
                 self.log("Napisy włączone. Gra musi działać w oknie albo w oknie bez ramki.")

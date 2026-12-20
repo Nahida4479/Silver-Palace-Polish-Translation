@@ -1,7 +1,7 @@
 ## Struktura
 
 ```
-app/                 aplikacja gracza: napisy OCR (tkinter, RapidOCR, PyInstaller)
+app/                 aplikacja gracza: napisy OCR (tkinter, rapidocr_onnxruntime, mss, PyInstaller)
   assets/            grafika postaci (materiał z gry, patrz niżej)
 common/              wspólny kod: tabele .data, paki gry, hash, DeepL, konfiguracja
 server/              serwer API (FastAPI + SQLite) i panel autora (admin.py)

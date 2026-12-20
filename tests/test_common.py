@@ -78,9 +78,10 @@ class SubtitlesTest(unittest.TestCase):
         noisy = Image.fromarray(np.clip(np.asarray(base, dtype=np.int16) + rng.integers(-3, 4, (540, 960, 3)), 0, 255).astype(np.uint8))
         text = base.copy()
         ImageDraw.Draw(text).text((300, 450), "A new line of dialogue appears here", fill="white", font_size=28)
-        self.assertFalse(Reader.changed(Reader.thumb(base), Reader.thumb(noisy)))
-        self.assertTrue(Reader.changed(Reader.thumb(base), Reader.thumb(text)))
-        self.assertTrue(Reader.changed(None, Reader.thumb(base)))
+        arr = np.asarray
+        self.assertFalse(Reader.changed(Reader.thumb(arr(base)), Reader.thumb(arr(noisy))))
+        self.assertTrue(Reader.changed(Reader.thumb(arr(base)), Reader.thumb(arr(text))))
+        self.assertTrue(Reader.changed(None, Reader.thumb(arr(base))))
 
     def test_matcher(self):
         from app.subtitles import Matcher
@@ -93,6 +94,32 @@ class SubtitlesTest(unittest.TestCase):
         self.assertEqual(m.translate([("OK", box), ("Europe", box), ("Confirm", box)]), [])
         missing = Matcher([("Not translated yet, sorry.", None)]).translate([("Not translated yet, sorry.", box)])
         self.assertEqual(missing[0][0], "\0Not translated yet, sorry.")
+
+    def test_matcher_predicts_next_line(self):
+        from app.subtitles import Matcher
+        m = Matcher([("Hello there, traveler.", "Witaj, podróżniku."), ("Welcome to the palace tonight.", "Witaj w pałacu tej nocy."),
+                     ("Where did you come from?", "Skąd przybywasz?"), ("Never mind that now.", "Nieważne.")])
+        box = (10, 20, 110, 40)
+        self.assertEqual(m.translate([("Welcome to", box)]), [])
+        self.assertEqual(m.translate([("Hello there, traveler.", box)])[0][0], "Witaj, podróżniku.")
+        typed = m.translate([("Welcome to the", box)], span=(0, 500))
+        self.assertEqual(typed, [("Witaj w pałacu tej nocy.", (10, 20, 500, 40), 20)])
+        self.assertEqual(m.translate([("Where d", box)])[0][0], "Skąd przybywasz?")
+        self.assertEqual(m.translate([("Hell", box)]), [])
+
+    def test_lines_offset(self):
+        from app.subtitles import Reader
+        result = [([[0, 0], [100, 0], [100, 20], [0, 20]], "Narrator|Hi: Hello there", 0.9)]
+        text, box = Reader.lines(result, 10, 500)[0]
+        self.assertEqual(text, "Hello there")
+        self.assertEqual((box[1], box[3]), (500, 520))
+        self.assertEqual(Reader.lines(None), [])
+
+    def test_game_window_title(self):
+        from app.subtitles import GameWindow
+        self.assertTrue(GameWindow.is_game("Silver Palace  "))
+        self.assertFalse(GameWindow.is_game("Spolszczenie Silver Palace"))
+        self.assertFalse(GameWindow.is_game("Chrome"))
 
 
 class TextTest(unittest.TestCase):
