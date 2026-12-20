@@ -1,8 +1,9 @@
+# Obraz serwera wymaga tylko kodu Pythona i listy zależności.
 **
-!common
-!server
+!common/
+common/**
+!common/*.py
+!server/
+server/**
+!server/*.py
 !server/requirements.txt
-**/__pycache__
-server/.env
-server/*.db
-server/*.db-*

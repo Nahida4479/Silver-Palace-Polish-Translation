@@ -4,7 +4,7 @@
 
 
 
-<p align="center" style="text-align: center; font-weight: bold;">Nieoficjalne, fanowskie tłumaczenie Silver Palace. Na licencji AGPL.</p>
+<p align="center" style="text-align: center; font-weight: bold;">Nieoficjalne, fanowskie tłumaczenie Silver Palace. Kod projektu na licencji AGPL.</p>
 
 <div align="center">
 <img src="https://img.shields.io/badge/Silver_Palace-Polskie_t%C5%82umaczenie-red" alt="Silver Palace PL">
@@ -18,8 +18,12 @@
 ## Jak to działa
 
 ![Jak_to_dziala?](./Public/dziala_tlumaczenie.gif)
-<p align="center" style="text-align: center; font-weight: bold;">Program czyta angielski tekst z ekranu przez OCR i w miejscu kwestii postaci pokazuje chmurkę z polskim tłumaczeniem. Menu i przyciski zostają po angielsku. **Program nie zmienia plików gry** więc nie ma ryzyka na zbanowanie konta.
+<p align="center" style="text-align: center; font-weight: bold;">Program czyta angielski tekst z ekranu przez OCR i w miejscu kwestii postaci pokazuje chmurkę z polskim tłumaczeniem. Menu i przyciski zostają po angielsku. Program nie zmienia plików gry.
 </p> -->
+
+## Przed instalacją
+
+Zapoznaj się z [informacjami o ryzyku korzystania z aplikacji](DISCLAIMER.md) i [zasadami prywatności — wersja robocza](PRIVACY.md). Rozpoznawanie obrazu odbywa się lokalnie. Brakujące dialogi z plików gry mogą być automatycznie zgłaszane na serwer także po wyłączeniu napisów.
 
 # Windows
 
@@ -74,4 +78,6 @@ docker run -d \
 
 # Licencja
 
-Opublikowano na licencji [GNU Affero General Public License v3.0](./LICENSE) (AGPL-3.0-only) © 2026 [nahida4479](https://github.com/Nahida4479).
+Własny kod projektu jest dostępny na licencji [GNU Affero General Public License v3.0](./LICENSE) (AGPL-3.0-only). © 2026 [Nahida4479](https://github.com/Nahida4479).
+
+Osobne warunki obejmują [grafiki, dialogi i indeks OCR](ASSETS.md) oraz [komponenty zewnętrzne](THIRD_PARTY_NOTICES.md).
