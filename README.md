@@ -25,7 +25,7 @@
 
 Odpal pobrany z [najnowszego release](https://github.com/Nahida4479/Silver-Palace-Polish-Translation/releases/latest) plik `.exe`, podaj ścieżkę do gry (jeżeli nie została automatycznie wykryta) i kliknij **Włącz napisy**.
 
-Napisy działają w osobnych wątkach (zrzut `mss`, OCR `rapidocr_onnxruntime`), więc gra i okno aplikacji się nie zacinają. Najpierw skanowany jest dolny fragment okna gry, gdzie zwykle są dialogi (`ROI` w `app/subtitles.py`), a gdy tam nic nie pasuje, całe okno. Chmurka pokazuje się tylko, gdy okno Silver Palace jest aktywne. Ponieważ kwestie idą po kolei, tłumaczenie następnej linii pojawia się już po kilku pierwszych literach, zanim gra dopisze resztę.
+Napisy działają w osobnych wątkach niż gra, więc gra i okno aplikacji nie powinny lagować. Najpierw skanowany jest dolny fragment okna gry, gdzie zwykle są dialogi, a gdy w tym miejscu nie zostanie nic znalezione to skanowane jest całe okno. Chmurka pokazuje się tylko, gdy okno Silver Palace jest aktywne. Ponieważ kwestie idą po kolei, tłumaczenie następnej linii pojawia się już po kilku pierwszych literach, zanim gra dopisze resztę.
 
 ## Steam + Proton (Linux)
 
@@ -35,32 +35,11 @@ Aplikacja sama szuka gry w bibliotekach Steama, jeśli jej nie znajdzie możesz 
 
 Po aktualizacji Silver Palace aplikacja sama wysyła na serwer nowo wykryte teksty z gry, których nie ma jeszcze w paczce tłumaczeń (można to też zrobić przyciskiem **Wyślij nowe teksty**). Serwer przyjmuje je dopiero wtedy, gdy zgłosi je co najmniej kilku różnych graczy (domyślnie 3), a potem uruchamia na GitHubie workflow.
 
-Workflow pobiera nowe teksty z serwera i tłumaczy je za darmo przez Google Tłumacza (`deep-translator`), małymi paczkami, z przerwami i ponawianiem przy błędach. Imiona, nazwy z `data/nazwy.txt`, znaczniki i tekst w cudzysłowie są chronione przed tłumaczeniem. Potem Claude Sonnet sprawdza i poprawia tłumaczenia według zasad z `common/claude_review.py`, kontekstu z `data/kontekst.txt` i glosariusza. Gotowe teksty trafiają do `data/pl.csv`, a workflow buduje nową paczkę Spolszczenie.json i publikuje ją jako wydanie. Aplikacja co 2 minuty sprawdza na GitHubie, czy jest nowa wersja, pobiera ją i weryfikuje sumę kontrolną.
+Workflow pobiera nowe teksty z serwera i tłumaczy je za darmo przez Google Tłumacza (`deep-translator`), małymi paczkami, z przerwami i ponawianiem przy błędach. Imiona, nazwy z `data/nazwy.txt`, znaczniki i tekst w cudzysłowie są chronione przed tłumaczeniem. Potem `Claude Sonnet` po API sprawdza i poprawia tłumaczenia według zasad z `common/claude_review.py` i kontekstu z `data/kontekst.txt`. Gotowe teksty trafiają do `data/pl.csv`, a workflow buduje nową paczkę `Spolszczenie.json` i publikuje ją jako [release]((https://github.com/Nahida4479/Silver-Palace-Polish-Translation/releases/latest)). Aplikacja co 2 minuty sprawdza czy na GitHubie znajduje się nowa wersja następnie ją pobiera i weryfikuje sumę kontrolną (aby nikt nie mógł podmienić paczki tłumaczeń).
 
-Istniejące tłumaczenia z `data/pl.csv` i poprawki z `data/overrides.csv` nie są nadpisywane. Teksty, których nie udało się przetłumaczyć poprawnie, dostają na serwerze status `review` (`python -m server.admin list`).
+## Wybór płci Detektywa
 
-## Postać gracza: kobieta albo mężczyzna
-
-W aplikacji przycisk **Postać** przełącza między męską i kobiecą postacią gracza, a wybór zostaje zapamiętany po ponownym uruchomieniu. Domyślne tłumaczenie z `data/pl.csv` jest dla mężczyzny. Wersje kwestii dla kobiety trafiają do `data/pl_kobieta.csv` (kolumny `hash` i `text`, hash z `pl.csv`). Gdy kwestia nie ma wersji żeńskiej, aplikacja pokazuje zwykłą.
-
-## Ustawienia tłumaczenia w GitHub Actions
-
-Sekrety (Settings > Secrets and variables > Actions > Secrets):
-
-- `ANTHROPIC_API_KEY`: klucz API do sprawdzania przez Claude. Bez niego zostaje samo tłumaczenie Google.
-- `DEEPL_API_KEY` (opcjonalnie): zapasowe tłumaczenie, gdy Google zablokuje zapytania.
-
-Zmienne (zakładka Variables), wszystkie opcjonalne:
-
-| Zmienna | Domyślnie | Znaczenie |
-|---|---|---|
-| `GOOGLE_MAX_CHARS` | 200000 | maks. znaków do Google na jedno uruchomienie, reszta w kolejnym |
-| `GOOGLE_DELAY` | 1 | sekundy przerwy między zapytaniami do Google |
-| `REVIEW_MAX_CHARS` | 60000 | maks. znaków sprawdzanych przez Claude na jedno uruchomienie |
-| `REVIEW_MAX_USD_RUN` | 0.5 | maks. koszt Claude na jedno uruchomienie (USD) |
-| `REVIEW_MAX_USD_MONTH` | 5 | maks. koszt Claude w miesiącu (USD), licznik w `data/claude_usage.json` |
-
-Warto też ustawić miesięczny limit wydatków w Anthropic Console.
+W aplikacji przycisk **Postać** pozwala na przełączenie się między `Hugin` a `Munin` (kobietą a mężczyzną), wybór zostaje zapamiętany na stałe, jednak możesz zmienić płeć w każdej chwili. Domyślne tłumaczenie z `data/pl.csv` jest dla mężczyzny. Wersje kwestii dla kobiety trafiają do `data/pl_kobieta.csv`. 
 
 ## Budowanie aplikacji lokalnie
 
@@ -68,6 +47,16 @@ Warto też ustawić miesięczny limit wydatków w Anthropic Console.
 python -m scripts.build_app     
 ```
 
+# Serwer Docker
+```bash
+docker run -d \
+  --name silver-palace-server \
+  --restart unless-stopped \
+  --env-file .env \
+  -p 8000:8000 \
+  -v silver-palace-data:/data \
+  ghcr.io/nahida4479/silver-palace-polish-translation-serwer:latest
+```
 
 # Licencja
 
