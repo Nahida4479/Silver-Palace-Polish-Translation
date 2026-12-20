@@ -37,6 +37,11 @@ class FakeClient:
 
 
 class GoogleTest(unittest.TestCase):
+    def test_no_real_network(self):
+        with mock.patch.object(google, "default_send", side_effect=AssertionError("network")):
+            g = google.Google(send=fake_google({}), sleep=lambda _: None)
+            self.assertEqual(g.translate(["Hello there"]), ["PL Hello there"])
+
     def test_mask_keeps_tags_names_and_quotes(self):
         pattern = google.protector(["Red Rose", "Cinderella"])
         text = 'Red Rose said "voyaging" to {Player}.\\nCinderella <b>smiled</b>.'
@@ -71,7 +76,7 @@ class GoogleTest(unittest.TestCase):
             raise RuntimeError("429")
 
         g = google.Google(send=send, sleep=waits.append, delay=0.5, retries=3, backoff=5)
-        with mock.patch.object(google, "PACK_TEXTS", 1):
+        with mock.patch.object(google, "PACK_TEXTS", 1), mock.patch("builtins.print"):
             out = g.translate(["One line here", "Two lines here", "Three lines"])
         self.assertTrue(g.blocked)
         self.assertEqual(out, ["PL One line here", None, None])
@@ -89,7 +94,8 @@ class ReviewTest(unittest.TestCase):
         budget = claude_review.Budget(run_limit=0.05, month_limit=5, month_spent=0)
         reviewer = claude_review.Reviewer("k", budget, client=client)
         items = [{"id": i, "en": "word " * 200, "draft": "słowo " * 200} for i in range(10)]
-        results = reviewer.review(items)
+        with mock.patch("builtins.print"):
+            results = reviewer.review(items)
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(len(results), 1)
         self.assertLessEqual(budget.spent, 0.05)
@@ -108,7 +114,8 @@ class ReviewTest(unittest.TestCase):
         client.create = lambda **r: Answer([{"id": 0, "pl": "x"}], stop="max_tokens")
         client.beta.messages.create = client.create
         reviewer = claude_review.Reviewer("k", claude_review.Budget(1, 5, 0), client=client)
-        self.assertEqual(reviewer.review([{"id": 0, "en": "Hi there", "draft": "Cześć"}]), {})
+        with mock.patch("builtins.print"):
+            self.assertEqual(reviewer.review([{"id": 0, "en": "Hi there", "draft": "Cześć"}]), {})
 
 
 class AutoTranslateTest(unittest.TestCase):

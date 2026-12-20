@@ -1,3 +1,4 @@
+import io
 import json
 import subprocess
 import tempfile
@@ -289,7 +290,9 @@ class BuildTest(unittest.TestCase):
         from scripts.build_pak import female_entries
         pl = [{"hash": "a" * 64, "namespace": "c_en", "key": "7", "source_crc": "123", "text": "Zrobiłeś to"},
               {"hash": "b" * 64, "namespace": "c_en", "key": "8", "source_crc": "5", "text": "Pa"}]
-        female = female_entries(pl, [{"hash": "a" * 64, "text": "Zrobiłaś to"}, {"hash": "c" * 64, "text": "x"}])
+        with mock.patch("sys.stderr", io.StringIO()) as err:
+            female = female_entries(pl, [{"hash": "a" * 64, "text": "Zrobiłaś to"}, {"hash": "c" * 64, "text": "x"}])
+        self.assertIn("c" * 64, err.getvalue())
         with tempfile.TemporaryDirectory() as tmp:
             build([("c_en", "7", 123, "Zrobiłeś to"), ("c_en", "8", 5, "Pa")], Path(tmp), female)
             data = (Path(tmp) / "Spolszczenie.json").read_bytes()
