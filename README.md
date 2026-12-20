@@ -47,6 +47,16 @@ Aby zatrzymać aplikację i wyłączyć autostart, wykonaj `systemctl --user dis
 
 # System aktualizacji
 
+## Aplikacja
+
+Program na Windowsie i Linuksie sprawdza wydania na GitHubie po uruchomieniu GUI i co 6 godzin. Numer wersji znajdziesz na pasku tytułu. Program pobiera w tle nowsze stabilne wydanie z tagiem `app-vX.Y.Z`, sprawdza sumę SHA-256 z pliku `SHA256SUMS` i czeka na zamknięcie wykrytej gry. Przed podmianą sprawdza, czy nowa wersja potrafi utworzyć okno. Następnie automatycznie uruchamia się ponownie z zachowaniem ustawień.
+
+Folder aplikacji musi być zapisywalny. Kopia poprzedniego programu ma końcówkę `.sp-previous`. Jeśli podmiana lub wywołanie nowego procesu się nie powiedzie, program próbuje przywrócić poprzedni plik. W razie późniejszej awarii zamknij aplikację i przywróć kopii pierwotną nazwę. Starsze wersje bez aktualizatora wymagają jednorazowej ręcznej aktualizacji.
+
+Uruchomienie ze źródeł oraz tryby `--sync` i `--wrap` nie aktualizują programu. Lokalna kompilacja korzysta z ostatniego osiągalnego tagu aplikacji i może zostać zastąpiona przez nowsze wydanie. Bez numeru wersji aktualizator pozostaje wyłączony.
+
+## Tłumaczenia
+
 Do wyświetlania znanych dialogów służą indeks OCR dołączony do aplikacji i paczka tłumaczeń `Spolszczenie.json`. Przy pierwszym uruchomieniu potrzebna jest paczka z tłumaczeniami. Jeśli aplikacja nie może odczytać plików PAK, nadal wyświetla znane napisy, ale nie zgłasza nowych dialogów. Nie modyfikuje plików gry.
 
 Aplikacja sprawdza dostępność aktualizacji tłumaczeń co około 2 minuty. Odczytuje PAK, aby wykryć brakujące dialogi. Można je też zgłosić przyciskiem **Wyślij nowe teksty**. Po osiągnięciu progu niezależnych zgłoszeń (domyślnie 3) serwer kieruje dialog do tłumaczenia. Gdy kolejka jest pełna, aplikacja ponawia nieprzyjęte zgłoszenia.

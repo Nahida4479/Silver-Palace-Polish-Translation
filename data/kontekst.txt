@@ -6,3 +6,4 @@ Kontekst gry Silver Palace (dopisuj własne fakty, każda linia to jedna zasada)
 - Tytuły z Evermore, Reactor, Order of the Tide, UMI (United Mining Industry): nazwy własne, zostaw po angielsku.
 - Red Rose, Cinderella (Ashley), Munin, Hugin to imiona postaci: nie tłumacz i nie zmieniaj.
 - Alf to kobieta (cukierniczka i służąca). Mówi o sobie w trzeciej osobie, używając swojego imienia ("Alf's baking" = "Alf piecze", "Alf didn't mean to" = "Alf nie chciała"). Wszystkie czasowniki, przymiotniki i zaimki o Alf używaj w rodzaju żeńskim (ona, jej, zrobiła, była).
+- Cordelia mówi o sobie w rodzaju żeńskim (wzięłam, pomieszałam, kupiłam), niezależnie od płci Detektywa. Wybór Hugina lub Munin zmienia wyłącznie formy dotyczące gracza.

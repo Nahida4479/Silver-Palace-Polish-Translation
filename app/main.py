@@ -9,7 +9,7 @@ import urllib.error
 import webbrowser
 from pathlib import Path
 
-from app import core, subtitles
+from app import core, subtitles, updater
 from common import config, gamepak
 
 DISCORD_URL = "https://discord.gg/9BDzgDbRa6"
@@ -75,7 +75,7 @@ def short_path(path, keep=2):
     return str(path) if len(parts) <= keep + 1 else str(Path("…", *parts[-keep:]))
 
 
-def gui(auto_subtitles=True):
+def gui(auto_subtitles=True, probe=None):
     import tkinter as tk
     from tkinter import filedialog
     from tkinter import font as tkfont
@@ -95,6 +95,8 @@ def gui(auto_subtitles=True):
     class App(tk.Tk):
         def __init__(self):
             super().__init__()
+            if probe:
+                self.withdraw()
             self.title(APP_TITLE)
             self.geometry("980x720")
             self.minsize(820, 660)
@@ -155,9 +157,43 @@ def gui(auto_subtitles=True):
             c.tag_bind("discord", "<Leave>", lambda _: (c.itemconfigure(self.link, fill=theme.ACCENT), c.configure(cursor="")))
             c.tag_bind("discord", "<ButtonRelease-1>", lambda _: webbrowser.open(DISCORD_URL))
             c.bind("<Configure>", self.on_resize)
+            if probe:
+                return
             self.after(100, self.pump)
+            installed = updater.current()
+            if updater.version(installed):
+                self.title(f"{APP_TITLE} · {installed}")
+                self.after(3000, self.check_app_update)
             self.after_idle(lambda: self.run(self.startup))
             self.after(CHECK_MS, self.tick)
+
+        def check_app_update(self):
+            def check():
+                updater.prepare(updater.current(), self.log, self.handoff)
+                self.after(6 * 60 * 60 * 1000, self.check_app_update)
+
+            threading.Thread(target=check, daemon=True).start()
+
+        def handoff(self, target, staged, original):
+            # Keep the staged file alive while Tk waits for an idle application.
+            done = threading.Event()
+
+            def apply():
+                if self.lock.locked() or self.subtitle_lock.locked() or self.grab_current():
+                    self.after(2000, apply)
+                    return
+                try:
+                    if updater.install(target, staged, original, self.enabled):
+                        self.destroy()
+                    else:
+                        self.log("Aktualizacja odłożona do kolejnego sprawdzenia.")
+                except OSError:
+                    self.log("Nie udało się podmienić aplikacji. Sprawdź uprawnienia do folderu.")
+                finally:
+                    done.set()
+
+            self.after(0, apply)
+            done.wait()
 
         def button(self, text, action, button_font, active=lambda: False):
             c = self.canvas
@@ -458,7 +494,12 @@ def gui(auto_subtitles=True):
             self.log(f"Wybrano folder gry: {short_path(folder)}")
             self.run(self.startup)
 
-    App().mainloop()
+    app = App()
+    if probe:
+        app.update_idletasks()
+        app.destroy()
+    else:
+        app.mainloop()
 
 
 def main():
@@ -466,7 +507,12 @@ def main():
     parser.add_argument("--sync", action="store_true", help="tylko synchronizacja, bez okna")
     parser.add_argument("--wrap", nargs=argparse.REMAINDER, help="pobierz tłumaczenie, potem uruchom podane polecenie (Steam/Heroic/Lutris); napisy włącza się w oknie programu")
     parser.add_argument("--auto-subtitles", action=argparse.BooleanOptionalAction, default=True, help="automatycznie włącz napisy (domyślnie włączone)")
+    parser.add_argument("--probe-update", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.probe_update is not None:
+        if not updater.version(args.probe_update) or args.probe_update != updater.current():
+            sys.exit(2)
+        return gui(False, args.probe_update)
     if args.sync or args.wrap:
         sys.exit(headless(args.wrap))
     gui(args.auto_subtitles)

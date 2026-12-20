@@ -14,6 +14,18 @@ def main():
         subprocess.run([sys.executable, "-m", "scripts.get_repak"], cwd=ROOT, check=True)
     assets = ROOT / "app" / "assets"
     extra = ["--add-data", f"{assets}{os.pathsep}assets"] if any(assets.glob("*")) else []
+    tag = os.environ.get("GITHUB_REF_NAME", "")
+    if not tag.startswith("app-v"):
+        try:
+            tag = subprocess.check_output(
+                ["git", "describe", "--tags", "--match", "app-v*", "--abbrev=0"],
+                cwd=ROOT, text=True, stderr=subprocess.DEVNULL).strip()
+        except (OSError, subprocess.CalledProcessError):
+            tag = ""
+    metadata = ROOT / "build" / target / "app-version.txt"
+    metadata.parent.mkdir(parents=True, exist_ok=True)
+    metadata.write_text(tag, encoding="ascii")
+    extra.extend(["--add-data", f"{metadata}{os.pathsep}."])
     subprocess.run(
         [
             sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile", "--windowed",
