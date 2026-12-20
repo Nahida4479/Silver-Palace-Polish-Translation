@@ -39,11 +39,22 @@ def entries(pl_rows, overrides):
     return [(r["namespace"], r["key"], int(r["source_crc"]), fixes.get(r["hash"], r["text"])) for r in pl_rows]
 
 
-def build(items, out_dir):
-    tables = {}
+def female_entries(pl_rows, female_rows):
+    texts = {r["hash"]: r["text"] for r in female_rows if r.get("text")}
+    known = {r["hash"]: r for r in pl_rows}
+    for missing in texts.keys() - known.keys():
+        print(f"Uwaga: wersja żeńska {missing} nie pasuje do żadnego wpisu w pl.csv", file=sys.stderr)
+    return [(known[h]["namespace"], known[h]["key"], text) for h, text in texts.items() if h in known]
+
+
+def build(items, out_dir, female=()):
+    tables, variant = {}, {}
     for table, key, crc, text in items:
         tables.setdefault(table, {})[key] = [crc, text]
-    data = json.dumps({"tables": tables}, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    for table, key, text in female:
+        variant.setdefault(table, {})[key] = text
+    bundle = {"tables": tables, "female": variant} if variant else {"tables": tables}
+    data = json.dumps(bundle, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
     gamepak.load_bundle(data)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / config.PAK_NAME).write_bytes(data)
@@ -56,20 +67,23 @@ def main():
     parser = argparse.ArgumentParser(description="pl.csv + overrides.csv -> paczka tłumaczeń (Spolszczenie.json)")
     parser.add_argument("--pl", type=Path, default=Path("data/pl.csv"))
     parser.add_argument("--overrides", type=Path, default=Path("data/overrides.csv"))
+    parser.add_argument("--female", type=Path, default=Path("data/pl_kobieta.csv"), help="teksty dla żeńskiej postaci gracza (hash,text)")
     parser.add_argument("--pending", type=Path, help="JSON z GET /v1/pending do dopisania do pl.csv")
     parser.add_argument("--version", type=int, help="numer wydania, zapisuje dist/ack.json")
     parser.add_argument("--out", type=Path, default=Path("dist"))
     parser.add_argument("--local", action="store_true", help="skopiuj paczkę do aplikacji na tym komputerze (test bez serwera)")
     args = parser.parse_args()
 
-    pl_rows, hashes = read_csv(args.pl), []
+    pl_rows, hashes, review = read_csv(args.pl), [], []
     if args.pending:
-        pl_rows, hashes = merge(pl_rows, json.loads(args.pending.read_text(encoding="utf-8")).get("strings", []))
+        pending = json.loads(args.pending.read_text(encoding="utf-8"))
+        pl_rows, hashes = merge(pl_rows, pending.get("strings", []))
+        review = [h for h in pending.get("review", []) if isinstance(h, str) and HEX64.fullmatch(h)]
         write_csv(args.pl, pl_rows, PL_FIELDS)
     items = entries(pl_rows, read_csv(args.overrides))
     if not items:
         sys.exit("Brak tłumaczeń w pl.csv")
-    digest = build(items, args.out)
+    digest = build(items, args.out, female_entries(pl_rows, read_csv(args.female)))
     print(f"{config.PAK_NAME}: {len(items)} tekstów, sha256 {digest}")
     if args.local:
         from app import core
@@ -77,7 +91,7 @@ def main():
         print(f"Skopiowano do {core.bundle_path()}: włącz napisy w aplikacji od nowa")
     if args.version:
         url = f"{config.RELEASE_PREFIX}v{args.version}/{config.PAK_NAME}"
-        ack = {"hashes": hashes, "version": args.version, "sha256": digest, "url": url}
+        ack = {"hashes": hashes, "version": args.version, "sha256": digest, "url": url, "review": review}
         (args.out / "ack.json").write_text(json.dumps(ack), encoding="utf-8")
 
 

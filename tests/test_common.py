@@ -280,6 +280,20 @@ class BuildTest(unittest.TestCase):
             bundle = json.loads((Path(tmp) / "Spolszczenie.json").read_text(encoding="utf-8"))
         self.assertEqual(bundle, {"tables": {"c_en": {"7": [123, "Witaj"]}}})
 
+    def test_female_variant(self):
+        from scripts.build_pak import female_entries
+        pl = [{"hash": "a" * 64, "namespace": "c_en", "key": "7", "source_crc": "123", "text": "Zrobiłeś to"},
+              {"hash": "b" * 64, "namespace": "c_en", "key": "8", "source_crc": "5", "text": "Pa"}]
+        female = female_entries(pl, [{"hash": "a" * 64, "text": "Zrobiłaś to"}, {"hash": "c" * 64, "text": "x"}])
+        with tempfile.TemporaryDirectory() as tmp:
+            build([("c_en", "7", 123, "Zrobiłeś to"), ("c_en", "8", 5, "Pa")], Path(tmp), female)
+            data = (Path(tmp) / "Spolszczenie.json").read_bytes()
+        self.assertEqual(gamepak.load_bundle(data), {"c_en": {"7": [123, "Zrobiłeś to"], "8": [5, "Pa"]}})
+        self.assertEqual(gamepak.load_bundle(data, female=True), {"c_en": {"7": [123, "Zrobiłaś to"], "8": [5, "Pa"]}})
+        self.assertEqual(json.loads(data)["tables"]["c_en"]["7"], [123, "Zrobiłeś to"])
+        with self.assertRaises(ValueError):
+            gamepak.load_bundle(b'{"tables": {"c_en": {"5": [1, "x"]}}, "female": {"c_en": {"6": "y"}}}')
+
     def test_merge_rejects_bad_rows(self):
         with self.assertRaises(ValueError):
             merge([], [{"hash": "zz", "namespace": "", "key": "k", "source_crc": 1, "text": "x"}])

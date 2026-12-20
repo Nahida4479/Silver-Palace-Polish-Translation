@@ -1,17 +1,25 @@
 import argparse
+import itertools
 import queue
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import webbrowser
+from pathlib import Path
 
 from app import core, subtitles
 from common import config, gamepak
 
 DISCORD_URL = "https://discord.gg/9BDzgDbRa6"
+APP_TITLE = "Silver Palace Polish Translation"
+CHECK_MS = core.SYNC_EVERY * 1000
+TOAST_MS = 5000
+TOAST_LIMIT = 3
+AUTO_SUBMIT_EVERY = 5 * 60
 DISCLAIMER = (
-    "Nieoficjalne, fanowskie spolszczenie. Napisy są czytane z ekranu, program nie zmienia plików gry. "
+    "Nieoficjalne, fanowskie tłumaczenie. Napisy są czytane z ekranu, program nie zmienia plików gry. "
     "Na serwer trafiają tylko teksty gry i numer jej wersji."
 )
 
@@ -22,9 +30,9 @@ def friendly(error):
             return "Na serwerze nie ma jeszcze żadnej wersji tłumaczenia."
         if error.code == 429:
             return "Limit zapytań serwera. Poczekaj chwilę"
-        return f"Serwer spolszczenia ma problem (kod {error.code}), spróbuj później."
+        return f"Serwer tłumaczenia ma problem (kod {error.code}), spróbuj później."
     if isinstance(error, (urllib.error.URLError, ConnectionError, TimeoutError)):
-        return "Brak połączenia z serwerem spolszczenia. Sprawdź internet i spróbuj później."
+        return "Brak połączenia z serwerem tłumaczenia. Sprawdź internet i spróbuj później."
     if isinstance(error, PermissionError):
         return "Brak uprawnień do zapisu w folderze gry."
     if isinstance(error, subprocess.CalledProcessError):
@@ -61,6 +69,11 @@ def headless(wrap):
     return subprocess.call(wrap) if wrap else 0
 
 
+def short_path(path, keep=2):
+    parts = Path(str(path)).parts
+    return str(path) if len(parts) <= keep + 1 else str(Path("…", *parts[-keep:]))
+
+
 def gui():
     import tkinter as tk
     from tkinter import filedialog
@@ -81,7 +94,7 @@ def gui():
     class App(tk.Tk):
         def __init__(self):
             super().__init__()
-            self.title("Spolszczenie Silver Palace")
+            self.title(APP_TITLE)
             self.geometry("980x720")
             self.minsize(820, 660)
             self.configure(bg=theme.color_at(0, 1))
@@ -94,34 +107,32 @@ def gui():
             self.messages = queue.Queue()
             self.lock = threading.Lock()
             self.resize_job = None
+            self.size = None
             self.photo = None
             self.reader = None
             self.found = queue.Queue()
             self.reported = set()
             self.blank_requests = queue.Queue()
+            self.toasts = []
+            self.toast_ids = itertools.count()
+            self.toast_font = font(11)
+            self.last_auto_submit = 0.0
 
             c = self.canvas = tk.Canvas(self, highlightthickness=0, bd=0, bg=theme.color_at(0, 1))
             c.pack(fill="both", expand=True)
             self.bg = c.create_image(0, 0, anchor="nw")
-            self.heading = c.create_text(0, 0, anchor="nw", text="Spolszczenie", fill=theme.TEXT, font=font(30, "bold"))
-            self.sub = c.create_text(0, 0, anchor="nw", text="Silver Palace", fill=theme.ACCENT, font=font(15))
-            self.status = c.create_text(0, 0, anchor="nw", text="Szukam gry...", fill=theme.TEXT, font=font(14))
+            self.heading = c.create_text(0, 0, anchor="nw", text=APP_TITLE, fill=theme.TEXT, font=font(26, "bold"))
+            self.status = c.create_text(0, 0, anchor="nw", text="Szukam gry...", fill=theme.ACCENT, font=font(14))
+            button_font = font(18, "bold")
+            self.subtitles_button = self.button("Włącz napisy", self.toggle_subtitles, button_font, lambda: bool(self.reader))
             self.buttons = [
-                self.button(text, action, font(18, "bold"))
-                for text, action in [
-                    ("Uruchom grę", self.play),
-                    ("Włącz napisy", self.toggle_subtitles),
-                    ("Wyślij nowe teksty", lambda: self.run(self.do_submit)),
-                    ("Wskaż folder gry", self.pick),
-                ]
+                self.subtitles_button,
+                self.button("Wyślij nowe teksty", lambda: self.run(self.do_submit), button_font),
+                self.button(self.player_text(), self.toggle_player, button_font),
+                self.button("Wskaż folder gry", self.pick, button_font),
             ]
+            self.player_button = self.buttons[2]
             self.bubbles = subtitles.Bubbles(self, family)
-            self.box = tk.Text(
-                self, bg=theme.LOG_BG, fg=theme.TEXT, relief="flat", wrap="word", font=font(11),
-                highlightthickness=1, highlightbackground=theme.LOG_BORDER, highlightcolor=theme.LOG_BORDER,
-                padx=10, pady=8, state="disabled", cursor="arrow",
-            )
-            self.box_item = c.create_window(0, 0, anchor="nw", window=self.box)
             self.note = c.create_text(0, 0, anchor="sw", text=DISCLAIMER, fill="#d9a3ad", font=font(9))
             link_font = font(13, "bold")
             link_font.configure(underline=True)
@@ -132,17 +143,30 @@ def gui():
             c.bind("<Configure>", self.on_resize)
             self.after(100, self.pump)
             self.after(300, lambda: self.run(self.startup))
-            self.after(60_000, self.tick)
+            self.after(CHECK_MS, self.tick)
 
-        def button(self, text, action, button_font):
+        def button(self, text, action, button_font, active=lambda: False):
             c = self.canvas
             tag = f"button{id(action)}"
             shape = c.create_polygon(0, 0, 0, 0, smooth=True, fill=theme.BUTTON, outline=theme.BUTTON_BORDER, width=2, tags=tag)
             label = c.create_text(0, 0, text=text, fill=theme.TEXT, font=button_font, tags=tag)
-            c.tag_bind(tag, "<Enter>", lambda _: (c.itemconfigure(shape, fill=theme.BUTTON_HOVER), c.configure(cursor="hand2")))
-            c.tag_bind(tag, "<Leave>", lambda _: (c.itemconfigure(shape, fill=theme.BUTTON), c.configure(cursor="")))
+            item = {"shape": shape, "label": label, "active": active, "hover": False}
+
+            def paint():
+                on = item["active"]()
+                fill = (theme.ON_HOVER if on else theme.BUTTON_HOVER) if item["hover"] else (theme.ON if on else theme.BUTTON)
+                c.itemconfigure(shape, fill=fill, outline=theme.ON_BORDER if on else theme.BUTTON_BORDER)
+
+            def hover(state):
+                item["hover"] = state
+                paint()
+                c.configure(cursor="hand2" if state else "")
+
+            item["paint"] = paint
+            c.tag_bind(tag, "<Enter>", lambda _: hover(True))
+            c.tag_bind(tag, "<Leave>", lambda _: hover(False))
             c.tag_bind(tag, "<ButtonRelease-1>", lambda _: action())
-            return shape, label
+            return item
 
         def on_resize(self, event):
             if self.resize_job:
@@ -151,62 +175,104 @@ def gui():
 
         def layout(self, width, height):
             c = self.canvas
-            self.photo = ImageTk.PhotoImage(theme.background(width, height))
-            c.itemconfigure(self.bg, image=self.photo)
+            if self.size != (width, height):
+                self.size = (width, height)
+                self.photo = ImageTk.PhotoImage(theme.background(width, height))
+                c.itemconfigure(self.bg, image=self.photo)
+            self.arrange()
+
+        def arrange(self):
+            if not self.size:
+                return
+            c = self.canvas
+            width, height = self.size
             left, right = 44, min(int(width * 0.56), 600)
             c.coords(self.heading, left, 34)
-            c.coords(self.sub, left, 82)
-            c.coords(self.status, left, 120)
+            c.itemconfigure(self.heading, width=right - left)
+            c.coords(self.status, left, c.bbox(self.heading)[3] + 12)
             c.itemconfigure(self.status, width=right - left)
-            y = 184
-            for shape, label in self.buttons:
-                c.coords(shape, *rounded(left, y, right, y + 58, 18))
-                c.coords(label, (left + right) / 2, y + 29)
+            y = c.bbox(self.status)[3] + 28
+            for item in self.buttons:
+                c.coords(item["shape"], *rounded(left, y, right, y + 58, 18))
+                c.coords(item["label"], (left + right) / 2, y + 29)
                 y += 70
             c.coords(self.note, left, height - 14)
             c.itemconfigure(self.note, width=right - left)
             c.coords(self.link, left, c.bbox(self.note)[1] - 6)
-            link_top = c.bbox(self.link)[1]
-            c.coords(self.box_item, left, y + 4)
-            c.itemconfigure(self.box_item, width=right - left, height=max(60, link_top - y - 14))
+            self.column = (left, right, y, c.bbox(self.link)[1] - 12)
+            self.draw_toasts()
+
+        def draw_toasts(self):
+            c = self.canvas
+            c.delete("toast")
+            if not getattr(self, "column", None):
+                return
+            left, right, top, bottom = self.column
+            for toast_id, text in reversed(self.toasts):
+                label = c.create_text(left + 14, bottom - 10, anchor="sw", text=text, width=right - left - 28,
+                                      fill=theme.TEXT, font=self.toast_font, tags=("toast", f"toast{toast_id}"))
+                x1, y1, x2, y2 = c.bbox(label)
+                if y1 - 10 < top:
+                    c.delete(label)
+                    break
+                box = c.create_polygon(*rounded(left, y1 - 10, right, y2 + 10, 14), smooth=True, fill=theme.TOAST_BG,
+                                       outline=theme.TOAST_BORDER, width=1, tags=("toast", f"toast{toast_id}"))
+                c.tag_raise(label, box)
+                bottom = y1 - 18
+
+        def toast(self, text):
+            toast_id = next(self.toast_ids)
+            self.toasts = (self.toasts + [(toast_id, text)])[-TOAST_LIMIT:]
+            self.draw_toasts()
+            self.after(TOAST_MS, lambda: self.drop_toast(toast_id))
+
+        def drop_toast(self, toast_id):
+            self.toasts = [t for t in self.toasts if t[0] != toast_id]
+            self.draw_toasts()
 
         def log(self, text):
-            self.messages.put(text)
+            self.messages.put(("toast", text))
+
+        def set_status(self, text):
+            self.messages.put(("status", text))
 
         def pump(self):
             while not self.messages.empty():
-                text = self.messages.get()
-                self.box.configure(state="normal")
-                self.box.insert("end", text + "\n")
-                self.box.configure(state="disabled")
-                self.box.see("end")
-                self.canvas.itemconfigure(self.status, text=text)
+                kind, text = self.messages.get()
+                if kind == "status":
+                    self.canvas.itemconfigure(self.status, text=text)
+                    self.arrange()
+                else:
+                    self.toast(text)
             found = None
             while not self.found.empty():
                 found = self.found.get()
             if found is not None:
                 found = found if self.reader else []
                 self.bubbles.show([f for f in found if not f[0].startswith(subtitles.MISSING)])
-                for text, _, _ in found:
-                    if text.startswith(subtitles.MISSING) and text not in self.reported:
-                        self.reported.add(text)
-                        self.log(f"Rozpoznano kwestię, ale nie ma jeszcze tłumaczenia: {text[1:61]}...")
+                new_missing = [text for text, _, _ in found if text.startswith(subtitles.MISSING) and text not in self.reported]
+                if new_missing:
+                    self.reported.update(new_missing)
+                    self.auto_submit()
             while not self.blank_requests.empty():
                 hidden, done = self.blank_requests.get()
                 self.bubbles.blank(hidden)
                 self.after(80, done.set) if hidden else done.set()
-            self.canvas.itemconfigure(self.buttons[1][1], text="Wyłącz napisy" if self.reader else "Włącz napisy")
+            self.canvas.itemconfigure(self.subtitles_button["label"], text="Wyłącz napisy" if self.reader else "Włącz napisy")
+            for item in self.buttons:
+                item["paint"]()
             self.after(50, self.pump)
 
-        def run(self, job):
+        def run(self, job, quiet=False):
             if not self.lock.acquire(blocking=False):
-                return self.log("Poczekaj, trwa poprzednia operacja...")
+                return None if quiet else self.log("Poczekaj, trwa poprzednia operacja...")
 
             def wrapper():
                 try:
                     job()
                 except Exception as error:
-                    self.log(friendly(error))
+                    if not quiet:
+                        self.log(friendly(error))
                 finally:
                     self.lock.release()
 
@@ -215,33 +281,37 @@ def gui():
         def need_paks(self):
             paks, _, _ = game_paks()
             if not paks:
-                raise FileNotFoundError("Nie znaleziono gry. Kliknij 'Wskaż folder gry'.")
+                raise FileNotFoundError("Nie znaleziono gry. Kliknij „Wskaż folder gry”.")
             return paks
 
         def startup(self):
-            paks = self.need_paks()
-            self.log(f"Gra: {core.load_state().get('game_dir')}")
+            paks, _, _ = game_paks()
+            if not paks:
+                return self.set_status("Nie znaleziono gry. Kliknij „Wskaż folder gry”.")
             if not config.SERVER_URL:
-                return self.log(f"Tryb lokalny: tłumaczenie z pliku {core.bundle_path()}")
+                return self.set_status("Tryb lokalny: tłumaczenie z pliku na tym komputerze.")
+            self.set_status("Gra znaleziona. Kliknij „Włącz napisy”.")
             core.sync(self.log)
             if gamepak.repak_path():
-                core.submit_missing(paks, self.log)
+                core.submit_missing(paks, self.log, quiet=True)
 
         def toggle_subtitles(self):
             if self.reader:
                 self.reader.stop()
                 self.reader = None
                 self.bubbles.hide()
+                self.set_status("Napisy wyłączone.")
                 return self.log("Napisy wyłączone.")
 
             def job():
-                self.log("Przygotowuję napisy (czytam angielskie teksty fabuły z plików gry)...")
+                self.log("Przygotowuję napisy...")
                 matcher = subtitles.Matcher(core.subtitle_pairs(self.need_paks()))
                 if not matcher.translated:
                     raise ValueError("Brak przetłumaczonych tekstów fabuły dla tej wersji gry.")
                 self.reader = subtitles.Reader(matcher, self.found.put, self.subtitles_failed, self.blank)
                 self.reader.start()
-                self.log(f"Napisy włączone ({matcher.translated} przetłumaczonych kwestii z {len(matcher)}). Gra musi działać w oknie albo w oknie bez ramki.")
+                self.set_status(f"Napisy włączone ({matcher.translated} przetłumaczonych kwestii).")
+                self.log("Napisy włączone. Gra musi działać w oknie albo w oknie bez ramki.")
 
             self.run(job)
 
@@ -255,34 +325,44 @@ def gui():
         def subtitles_failed(self, error):
             self.reader = None
             self.found.put([])
+            self.set_status("Napisy zatrzymane.")
             self.log(f"Napisy zatrzymane: {friendly(error)}")
+
+        def player_text(self):
+            return "Postać: kobieta" if core.female_player() else "Postać: mężczyzna"
+
+        def toggle_player(self):
+            core.set_female_player(not core.female_player())
+            self.canvas.itemconfigure(self.player_button["label"], text=self.player_text())
+            self.log("Grasz kobiecą postacią." if core.female_player() else "Grasz męską postacią.")
+            if self.reader:
+                self.run(self.reload_subtitles)
+
+        def reload_subtitles(self):
+            if self.reader:
+                self.reader.matcher = subtitles.Matcher(core.subtitle_pairs(self.need_paks()))
 
         def do_submit(self):
             core.submit_missing(self.need_paks(), self.log)
 
+        def auto_submit(self):
+            if not config.SERVER_URL or time.time() - self.last_auto_submit < AUTO_SUBMIT_EVERY or not gamepak.repak_path():
+                return
+            self.last_auto_submit = time.time()
+            self.run(lambda: core.submit_missing(self.need_paks(), self.log, quiet=True), quiet=True)
+
         def periodic(self):
             paks = self.need_paks()
-            if (core.poll(self.log) or core.due_sync()) and core.sync(self.log) and self.reader:
+            if (core.poll(self.log) or core.due_sync()) and core.sync(self.log, quiet=True) and self.reader:
                 self.reader.matcher = subtitles.Matcher(core.subtitle_pairs(paks))
-            if core.load_state().get("unsent"):
-                core.submit_missing(paks, self.log)
+            state = core.load_state()
+            if gamepak.repak_path() and (state.get("unsent") or core.game_build(paks) != state.get("game_build")):
+                core.submit_missing(paks, self.log, quiet=True)
 
         def tick(self):
             if not self.lock.locked():
-                self.run(self.periodic)
-            self.after(60_000, self.tick)
-
-        def play(self):
-            def job():
-                self.need_paks()
-                try:
-                    core.sync(self.log)
-                except Exception as error:
-                    self.log(f"Nie udało się sprawdzić aktualizacji. {friendly(error)}")
-                state = core.load_state()
-                self.log(core.launch(state["game_dir"], state.get("app_name", "")))
-
-            self.run(job)
+                self.run(self.periodic, quiet=True)
+            self.after(CHECK_MS, self.tick)
 
         def pick(self):
             folder = filedialog.askdirectory(title="Wskaż folder z grą Silver Palace")
@@ -293,13 +373,14 @@ def gui():
             state = core.load_state()
             state.update(game_dir=folder, app_name=state.get("app_name", ""))
             core.save_state(state)
+            self.log(f"Wybrano folder gry: {short_path(folder)}")
             self.run(self.startup)
 
     App().mainloop()
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="Spolszczenie", description="Spolszczenie Silver Palace")
+    parser = argparse.ArgumentParser(prog="Spolszczenie", description=APP_TITLE)
     parser.add_argument("--sync", action="store_true", help="tylko synchronizacja, bez okna")
     parser.add_argument("--wrap", nargs=argparse.REMAINDER, help="pobierz tłumaczenie, potem uruchom podane polecenie (Steam/Heroic/Lutris); napisy włącza się w oknie programu")
     args = parser.parse_args()

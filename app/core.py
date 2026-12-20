@@ -2,9 +2,7 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import ssl
-import subprocess
 import sys
 import time
 import urllib.request
@@ -17,9 +15,10 @@ from common.data import HEX64, string_hash
 
 IS_WIN = sys.platform == "win32"
 SSL = ssl.create_default_context(cafile=certifi.where())
-HEADERS = {"User-Agent": "spolszczenie-silver-palace", "Content-Type": "application/json"}
+HEADERS = {"User-Agent": "silver-palace-polish-translation", "Content-Type": "application/json"}
 APP_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}")
-SYNC_EVERY = 15 * 60
+SYNC_EVERY = 2 * 60
+RELEASES_URL = f"https://api.github.com/repos/{config.REPO}/releases?per_page=30"
 SUBMIT_COOLDOWN = 30
 
 
@@ -219,10 +218,48 @@ def bundle_path():
     return state_file().parent / config.PAK_NAME
 
 
-def sync(log):
+def fetch(url, limit):
+    request = urllib.request.Request(url, headers={"User-Agent": HEADERS["User-Agent"], "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(request, timeout=30, context=SSL) as response:
+        return response.read(limit)
+
+
+def latest_release():
+    releases = json.loads(fetch(RELEASES_URL, 4 * 1024 * 1024))
+    versions = []
+    for release in releases if isinstance(releases, list) else []:
+        match = re.fullmatch(r"v(\d+)", str(release.get("tag_name", "")))
+        names = {asset.get("name") for asset in release.get("assets", []) if isinstance(asset, dict)}
+        if match and not release.get("draft") and not release.get("prerelease") and {config.PAK_NAME, config.PAK_NAME + ".sha256"} <= names:
+            versions.append(int(match.group(1)))
+    return max(versions, default=None)
+
+
+def github_manifest(state):
+    version = latest_release()
+    if version is None:
+        return None
+    url = f"{config.RELEASE_PREFIX}v{version}/{config.PAK_NAME}"
+    if state.get("version") == version and HEX64.fullmatch(str(state.get("sha256", ""))):
+        return {"version": version, "sha256": state["sha256"], "url": url}
+    digest = fetch(url + ".sha256", 1024).decode("ascii", "replace").split()[:1]
+    return {"version": version, "sha256": digest[0].lower() if digest else "", "url": url}
+
+
+def latest_manifest(state):
+    try:
+        manifest = github_manifest(state)
+        if valid_manifest(manifest):
+            return manifest
+    except (OSError, ValueError):
+        pass
+    return api("GET", "/v1/manifest")
+
+
+def sync(log, quiet=False):
     if not config.SERVER_URL:
         return False
-    manifest = api("GET", "/v1/manifest")
+    manifest = latest_manifest(load_state())
     if not valid_manifest(manifest):
         raise ValueError("Serwer zwrócił niepoprawny manifest")
     expected, version = manifest["sha256"], manifest["version"]
@@ -231,7 +268,8 @@ def sync(log):
     save_state(state)
     bundle = bundle_path()
     if bundle.is_file() and sha256_file(bundle) == expected:
-        log(f"Tłumaczenie aktualne (wersja {version}).")
+        if not quiet:
+            log(f"Tłumaczenie aktualne (wersja {version}).")
         return False
     log(f"Pobieram wersję {version}...")
     staged = bundle.with_name(bundle.name + ".new")
@@ -249,8 +287,18 @@ def sync(log):
     return True
 
 
+def female_player():
+    return load_state().get("player") == "female"
+
+
+def set_female_player(female):
+    state = load_state()
+    state["player"] = "female" if female else "male"
+    save_state(state)
+
+
 def load_tables():
-    return gamepak.load_bundle(bundle_path().read_bytes()) if bundle_path().is_file() else {}
+    return gamepak.load_bundle(bundle_path().read_bytes(), female_player()) if bundle_path().is_file() else {}
 
 
 DIALOGUE_GROUPS = {"1145", "1530", "1531", "1533", "1540", "1560", "1570", "1580", "1590", "1750", "1751", "1752",
@@ -307,13 +355,13 @@ def take_batch(items):
     return batch
 
 
-def submit_missing(paks, log):
+def submit_missing(paks, log, quiet=False):
     if not config.SERVER_URL:
-        return log("Tryb lokalny (bez serwera): nowe teksty tłumaczysz przez python -m scripts.translate.")
+        return None if quiet else log("Tryb lokalny (bez serwera): nowe teksty tłumaczysz przez python -m scripts.translate.")
     state = load_state()
     wait = SUBMIT_COOLDOWN - (time.time() - state.get("last_submit", 0))
     if wait > 0:
-        return log(f"Odczekaj {int(wait) + 1} s przed kolejnym wysłaniem tekstów.")
+        return None if quiet else log(f"Odczekaj {int(wait) + 1} s przed kolejnym wysłaniem tekstów.")
     build, missing = find_missing(paks)
     sent = set(state.get("submitted", []))
     new = [m for m in missing if m["hash"] not in sent]
@@ -332,7 +380,9 @@ def submit_missing(paks, log):
         next_poll=time.time() + 60,
     )
     save_state(state)
-    log(f"Teksty bez tłumaczenia: {len(missing)}, wysłano: {len(batch)}" + (f", reszta ({rest}) za {SUBMIT_COOLDOWN} s." if rest else "."))
+    if batch or not quiet:
+        log(f"Teksty bez tłumaczenia: {len(missing)}, wysłano: {len(batch)}" + (f", reszta ({rest}) za {SUBMIT_COOLDOWN} s." if rest else "."))
+    return len(batch)
 
 
 def poll(log):
@@ -357,28 +407,3 @@ def poll(log):
 
 def due_sync():
     return time.time() - load_state().get("last_check", 0) >= SYNC_EVERY
-
-
-def launch(root, app_name):
-    if app_name and not APP_NAME.fullmatch(app_name):
-        app_name = ""
-    if app_name.startswith("steam_"):
-        url = f"steam://rungameid/{app_name.removeprefix('steam_')}"
-        if IS_WIN:
-            os.startfile(url)
-        elif shutil.which("xdg-open"):
-            subprocess.Popen(["xdg-open", url])
-        else:
-            return "Uruchom grę jak zwykle przez Steam."
-    elif IS_WIN and app_name:
-        os.startfile(f"com.epicgames.launcher://apps/{app_name}?action=launch&silent=true")
-    elif IS_WIN:
-        exes = [p for p in Path(root).glob("*.exe") if "crash" not in p.name.lower()]
-        if not exes:
-            raise FileNotFoundError("Nie znaleziono pliku .exe gry")
-        subprocess.Popen([str(exes[0])], cwd=root)
-    elif app_name and shutil.which("xdg-open"):
-        subprocess.Popen(["xdg-open", f"heroic://launch?appName={app_name}&runner=legendary"])
-    else:
-        return "Uruchom grę jak zwykle (Steam, Heroic, Lutris)."
-    return "Uruchamiam grę..."

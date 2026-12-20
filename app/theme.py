@@ -12,8 +12,11 @@ BUTTON_HOVER = "#d41f3c"
 BUTTON_BORDER = "#ff5c77"
 TEXT = "#ffe9ec"
 ACCENT = "#ff8fa3"
-LOG_BG = "#1c0509"
-LOG_BORDER = "#7a1222"
+ON = "#1d7a45"
+ON_HOVER = "#26a05a"
+ON_BORDER = "#6ee7a0"
+TOAST_BG = "#1c0509"
+TOAST_BORDER = "#ff5c77"
 
 
 def asset(name):
