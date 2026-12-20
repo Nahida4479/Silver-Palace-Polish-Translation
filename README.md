@@ -37,7 +37,7 @@ curl -fsSL https://raw.githubusercontent.com/Nahida4479/Silver-Palace-Polish-Tra
 
 Instalator sprawdza sumę SHA-256, zapisuje aplikację w `~/.local/bin`, uruchamia ją i włącza autostart przy logowaniu do sesji graficznej. Ponowne wykonanie polecenia aktualizuje aplikację i uruchamia ją ponownie.
 
-Aplikacja szuka gry w bibliotekach Steama. Jeśli jej nie znajdzie, kliknij **Wskaż folder gry**. Usługa używa opcji `--auto-subtitles` i włącza napisy po wykryciu aktywnego okna gry w X11. Na Waylandzie wykrywanie okna i kliknięć może nie działać. Napisy możesz też włączyć ręcznie przyciskiem **Włącz napisy**. Zielony przycisk **Wyłącz napisy** zatrzymuje tłumaczenie.
+Aplikacja szuka gry w bibliotekach Steama. Jeśli jej nie znajdzie, kliknij **Wskaż folder gry**. Napisy włączają się automatycznie także przy ręcznym uruchomieniu aplikacji. OCR czeka na aktywne okno gry w X11. Na Waylandzie wykrywanie okna i kliknięć może nie działać. Napisy możesz też włączyć ręcznie przyciskiem **Włącz napisy**. Zielony przycisk **Wyłącz napisy** zatrzymuje tłumaczenie.
 
 Aby zatrzymać aplikację i wyłączyć autostart, wykonaj `systemctl --user disable --now silver-palace-pl.service`.
 

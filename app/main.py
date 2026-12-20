@@ -74,7 +74,7 @@ def short_path(path, keep=2):
     return str(path) if len(parts) <= keep + 1 else str(Path("…", *parts[-keep:]))
 
 
-def gui(auto_subtitles=False):
+def gui(auto_subtitles=True):
     import tkinter as tk
     from tkinter import filedialog
     from tkinter import font as tkfont
@@ -110,8 +110,11 @@ def gui(auto_subtitles=False):
             self.size = None
             self.photo = None
             self.reader = None
-            self.auto_pending = auto_subtitles
-            self.next_check = 0
+            self.enabled = auto_subtitles
+            self.subtitle_request = 0
+            self.subtitle_lock = threading.Lock()
+            self.starting = True
+            self.folder_pending = False
             self.found = queue.Queue()
             self.reported = set()
             self.blank_requests = queue.Queue()
@@ -126,7 +129,7 @@ def gui(auto_subtitles=False):
             self.heading = c.create_text(0, 0, anchor="nw", text=APP_TITLE, fill=theme.TEXT, font=font(26, "bold"))
             self.status = c.create_text(0, 0, anchor="nw", text="Szukam gry...", fill=theme.ACCENT, font=font(14))
             button_font = font(18, "bold")
-            self.subtitles_button = self.button("Włącz napisy", self.toggle_subtitles, button_font, lambda: bool(self.reader))
+            self.subtitles_button = self.button("Włącz napisy", self.toggle_subtitles, button_font, lambda: self.enabled)
             self.buttons = [
                 self.subtitles_button,
                 self.button("Wyślij nowe teksty", lambda: self.run(self.do_submit), button_font),
@@ -144,7 +147,7 @@ def gui(auto_subtitles=False):
             c.tag_bind("discord", "<ButtonRelease-1>", lambda _: webbrowser.open(DISCORD_URL))
             c.bind("<Configure>", self.on_resize)
             self.after(100, self.pump)
-            self.after(300, lambda: self.run(self.startup))
+            self.after_idle(lambda: self.run(self.startup))
             self.after(CHECK_MS, self.tick)
 
         def button(self, text, action, button_font, active=lambda: False):
@@ -246,10 +249,6 @@ def gui(auto_subtitles=False):
                     self.arrange()
                 else:
                     self.toast(text)
-            if self.auto_pending and time.monotonic() >= self.next_check and not self.lock.locked():
-                self.next_check = time.monotonic() + 5
-                if subtitles.GameWindow().poll():
-                    self.toggle_subtitles()
             found = None
             while not self.found.empty():
                 owner, result = self.found.get()
@@ -266,7 +265,7 @@ def gui(auto_subtitles=False):
                 hidden, done = self.blank_requests.get()
                 self.bubbles.blank(hidden)
                 self.after(80, done.set) if hidden and self.bubbles.shown else done.set()
-            self.canvas.itemconfigure(self.subtitles_button["label"], text="Wyłącz napisy" if self.reader else "Włącz napisy")
+            self.canvas.itemconfigure(self.subtitles_button["label"], text="Wyłącz napisy" if self.enabled else "Włącz napisy")
             for item in self.buttons:
                 item["paint"]()
             self.after(50, self.pump)
@@ -293,39 +292,93 @@ def gui(auto_subtitles=False):
             return paks
 
         def startup(self):
-            paks, _, _ = game_paks()
-            if not paks:
-                return self.set_status("Nie znaleziono gry. Kliknij „Wskaż folder gry”.")
-            if not config.SERVER_URL:
-                return self.set_status("Tryb lokalny: tłumaczenie z pliku na tym komputerze.")
-            self.set_status("Gra znaleziona. Kliknij „Włącz napisy”.")
-            core.sync(self.log)
-            if gamepak.repak_path():
+            try:
+                paks = self.need_paks()
+                cached = core.bundle_path().is_file()
+                if cached:
+                    self.after(0, self.ready, paks)
+                if config.SERVER_URL:
+                    if not cached and self.enabled:
+                        self.set_status("Pobieram tłumaczenie do napisów…")
+                    changed = core.sync(self.log)
+                    if changed and cached:
+                        self.after(0, self.prepare_subtitles, paks)
+                if not cached:
+                    self.after(0, self.ready, paks)
+            except Exception:
+                self.after(0, self.startup_failed)
+                raise
+            if config.SERVER_URL and gamepak.repak_path():
                 core.submit_missing(paks, self.log, quiet=True)
 
+        def startup_failed(self):
+            if self.starting:
+                self.folder_pending = self.enabled
+                self.starting = self.enabled = False
+                self.set_status("Sprawdź folder gry i dostępność tłumaczenia.")
+
+        def ready(self, paks):
+            self.starting = False
+            if self.folder_pending:
+                self.enabled = True
+                self.folder_pending = False
+            self.prepare_subtitles(paks)
+
         def toggle_subtitles(self):
-            self.auto_pending = False
-            if self.reader:
-                self.reader.stop()
-                self.reader = None
+            self.folder_pending = False
+            self.enabled = not self.enabled
+            self.subtitle_request += 1
+            if not self.enabled:
+                if self.reader:
+                    self.reader.stop()
+                    self.reader = None
                 self.bubbles.hide()
                 self.set_status("Napisy wyłączone.")
-                return self.log("Napisy wyłączone.")
+            elif self.starting:
+                self.set_status("Przygotowuję napisy…")
+            else:
+                self.prepare_subtitles()
+
+        def prepare_subtitles(self, paks=None):
+            if not self.enabled:
+                return
+            self.subtitle_request += 1
+            request = self.subtitle_request
+            if not self.reader:
+                self.set_status("Przygotowuję napisy…")
 
             def job():
-                self.log("Przygotowuję napisy...")
-                matcher = subtitles.Matcher(core.subtitle_pairs(self.need_paks()), core.female_player())
-                if not matcher.translated:
-                    raise ValueError("Brak przetłumaczonych tekstów fabuły dla tej wersji gry.")
+                with self.subtitle_lock:
+                    if request != self.subtitle_request:
+                        return
+                    try:
+                        matcher = subtitles.Matcher(core.subtitle_pairs(paks or self.need_paks()), core.female_player())
+                        if not matcher.translated:
+                            raise ValueError("Brak przetłumaczonych tekstów fabuły dla tej wersji gry.")
+                    except Exception as error:
+                        self.after(0, self.finish_subtitles, request, None, error)
+                    else:
+                        self.after(0, self.finish_subtitles, request, matcher, None)
+
+            threading.Thread(target=job, daemon=True).start()
+
+        def finish_subtitles(self, request, matcher, error):
+            if request != self.subtitle_request or not self.enabled:
+                return
+            if error:
+                if not self.reader:
+                    self.enabled = False
+                    self.set_status("Nie udało się włączyć napisów.")
+                return self.log(friendly(error))
+            if self.reader:
+                self.reader.matcher = matcher
+            else:
                 reader = subtitles.Reader(matcher, lambda result: self.found.put((reader, result)),
-                                          lambda error: self.subtitles_failed(reader, error),
+                                          lambda exc: self.after(0, self.subtitles_failed, reader, exc),
                                           self.blank, lambda: self.bubbles.excluded)
                 self.reader = reader
-                self.reader.start()
-                self.set_status(f"Napisy włączone ({matcher.translated} przetłumaczonych kwestii).")
-                self.log("Napisy włączone. Gra musi działać w oknie albo w oknie bez ramki.")
-
-            self.run(job)
+                reader.start()
+            self.set_status(f"Napisy włączone ({matcher.translated} przetłumaczonych kwestii).")
 
         def blank(self, hidden):
             if self.bubbles.excluded and not self.bubbles.hidden:
@@ -338,7 +391,8 @@ def gui(auto_subtitles=False):
             if self.reader is not reader:
                 return
             self.reader = None
-            self.found.put((None, []))
+            self.enabled = False
+            self.bubbles.hide()
             self.set_status("Napisy zatrzymane.")
             self.log(f"Napisy zatrzymane: {friendly(error)}")
 
@@ -400,7 +454,7 @@ def main():
     parser = argparse.ArgumentParser(prog="Spolszczenie", description=APP_TITLE)
     parser.add_argument("--sync", action="store_true", help="tylko synchronizacja, bez okna")
     parser.add_argument("--wrap", nargs=argparse.REMAINDER, help="pobierz tłumaczenie, potem uruchom podane polecenie (Steam/Heroic/Lutris); napisy włącza się w oknie programu")
-    parser.add_argument("--auto-subtitles", action="store_true", help="włącz napisy po wykryciu aktywnej gry")
+    parser.add_argument("--auto-subtitles", action=argparse.BooleanOptionalAction, default=True, help="automatycznie włącz napisy (domyślnie włączone)")
     args = parser.parse_args()
     if args.sync or args.wrap:
         sys.exit(headless(args.wrap))
