@@ -305,7 +305,7 @@ def gui():
 
             def job():
                 self.log("Przygotowuję napisy...")
-                matcher = subtitles.Matcher(core.subtitle_pairs(self.need_paks()))
+                matcher = subtitles.Matcher(core.subtitle_pairs(self.need_paks()), core.female_player())
                 if not matcher.translated:
                     raise ValueError("Brak przetłumaczonych tekstów fabuły dla tej wersji gry.")
                 self.reader = subtitles.Reader(matcher, self.found.put, self.subtitles_failed, self.blank)
@@ -340,7 +340,7 @@ def gui():
 
         def reload_subtitles(self):
             if self.reader:
-                self.reader.matcher = subtitles.Matcher(core.subtitle_pairs(self.need_paks()))
+                self.reader.matcher = subtitles.Matcher(core.subtitle_pairs(self.need_paks()), core.female_player())
 
         def do_submit(self):
             core.submit_missing(self.need_paks(), self.log)
@@ -354,7 +354,7 @@ def gui():
         def periodic(self):
             paks = self.need_paks()
             if (core.poll(self.log) or core.due_sync()) and core.sync(self.log, quiet=True) and self.reader:
-                self.reader.matcher = subtitles.Matcher(core.subtitle_pairs(paks))
+                self.reader.matcher = subtitles.Matcher(core.subtitle_pairs(paks), core.female_player())
             state = core.load_state()
             if gamepak.repak_path() and (state.get("unsent") or core.game_build(paks) != state.get("game_build")):
                 core.submit_missing(paks, self.log, quiet=True)

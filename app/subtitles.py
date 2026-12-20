@@ -11,16 +11,23 @@ MAX_JOIN = 4
 RED, BORDER, TEXT = "#a3122a", "#ff5c77", "#ffffff"
 KEY = "#010203"
 VARIANT = re.compile(r'<InputTypeOnly Type="Keyboard">(.*?)</InputTypeOnly>', re.S)
-GENDER = re.compile(r"\{[^{}]*\}\|(?:gender)?\(([^,()]*),[^()]*\)")
+GENDER = re.compile(r"\{(\w*)\}\|(?:gender)?\(([^()]*)\)")
+GENDER_TAG = re.compile(r"<Gender\s+M=\{([^{}]*)\}\s+F=\{([^{}]*)\}>")
 TAG = re.compile(r"<[^<>]*>")
 SPEAKER = re.compile(r"[^:|]{1,30}\|[^:|]{1,40}:\s*")
 PLACEHOLDER = re.compile(r"\{[^{}]*\}")
 
 
-def clean(text):
+def clean(text, female=False):
     variant = VARIANT.search(text)
     text = variant.group(1) if variant else text
-    text = PLACEHOLDER.sub("…", TAG.sub("", GENDER.sub(r"\1", text))).strip()
+
+    def pick(match):
+        options = match.group(2).split(",")
+        return options[min(int(female != ("Second" in match.group(1))), len(options) - 1)]
+
+    text = GENDER_TAG.sub(lambda m: m.group(2 if female else 1), GENDER.sub(pick, text))
+    text = PLACEHOLDER.sub("…", TAG.sub("", text)).strip()
     if re.fullmatch(r"\S(\s+\S)+", text) and re.search(r"\S {2}\S", text):
         text = " ".join("".join(word.split()) for word in re.split(r"\s{3,}", text))
     return re.sub(r"\s+", " ", text)
@@ -34,12 +41,13 @@ MISSING = "\0"
 
 
 class Matcher:
-    def __init__(self, pairs):
+    def __init__(self, pairs, female=False):
         self.exact = {}
         for en, pl in sorted(pairs, key=lambda pair: (pair[1] is None, "{" in pair[0])):
-            k = key(clean(en))
-            if len(clean(en).split()) >= 2 and len(k) >= 3:
-                self.exact.setdefault(k, clean(pl) if pl is not None else MISSING + clean(en))
+            source = clean(en, female)
+            k = key(source)
+            if len(source.split()) >= 2 and len(k) >= 3:
+                self.exact.setdefault(k, clean(pl, female) if pl is not None else MISSING + source)
         self.long = [k for k in self.exact if len(k) >= 8]
         self.translated = sum(not v.startswith(MISSING) for v in self.exact.values())
 

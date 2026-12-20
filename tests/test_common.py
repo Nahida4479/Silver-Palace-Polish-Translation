@@ -62,6 +62,11 @@ class SubtitlesTest(unittest.TestCase):
         self.assertEqual(clean(spaced), "CLICK TO")
         self.assertEqual(clean("Hi {PlayerGender}|gender(Sir,Madam), <Highlight>{0}</> left"), "Hi Sir, … left")
         self.assertEqual(clean("Knowing {PlayerGender}|(her,him), I know"), "Knowing her, I know")
+        self.assertEqual(clean("Hi {PlayerGender}|gender(Sir,Madam)", female=True), "Hi Madam")
+        self.assertEqual(clean("Mój {SecondPlayerGender}|gender(brat,siostra)"), "Mój siostra")
+        self.assertEqual(clean("Mój {SecondPlayerGender}|gender(brat,siostra)", female=True), "Mój brat")
+        self.assertEqual(clean("Tak, <Gender M={proszę pana} F={proszę pani}>.", female=True), "Tak, proszę pani.")
+        self.assertEqual(clean("{PlayerGender}|gender(on,ona,ono) wie"), "on wie")
 
     def test_reader_skips_still_frames(self):
         import numpy as np
