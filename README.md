@@ -23,7 +23,7 @@
 
 ## Przed instalacją
 
-Zapoznaj się z [informacjami o ryzyku korzystania z aplikacji](DISCLAIMER.md) i [zasadami prywatności — wersja robocza](PRIVACY.md). Rozpoznawanie obrazu odbywa się lokalnie. Brakujące dialogi z plików gry mogą być automatycznie zgłaszane na serwer także po wyłączeniu napisów.
+Zapoznaj się z [informacjami o ryzyku korzystania z aplikacji](DISCLAIMER.md) i [zasadami prywatności — wersja robocza](PRIVACY.md). Rozpoznawanie obrazu odbywa się lokalnie bez ingerencji w pliki gry (za pomocą OCR). Brakujące dialogi z plików gry mogą być automatycznie zgłaszane na serwer także po wyłączeniu napisów.
 
 # Windows
 
