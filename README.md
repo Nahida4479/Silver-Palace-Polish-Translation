@@ -29,7 +29,7 @@ Zapoznaj się z [informacjami o ryzyku korzystania z aplikacji](DISCLAIMER.md) i
 
 W [wydaniach](https://github.com/Nahida4479/Silver-Palace-Polish-Translation/releases) znajdź najnowszą wersję oznaczoną `app-v` i uruchom `Spolszczenie-windows.exe`. Napisy włączają się automatycznie. Jeśli aplikacja nie znajdzie instalacji, użyj **Wskaż folder gry**.
 
-OCR sprawdza tytuł i proces aktywnego okna. Najpierw czyta dolną część obrazu, a w razie potrzeby sprawdza całe okno gry. Krótkie kwestie mogą być dopasowane w całości. Dłuższy dialog może zostać rozpoznany już po pierwszym słowie, jeśli jest jednoznaczne lub pomaga kolejność kwestii. Lewy przycisk myszy odsłania tekst bez blokowania kliknięcia w grze.
+OCR sprawdza tytuł i proces aktywnego okna. Czyta dolny środek okna gry, pomijając boczne przyciski i dolne rogi. Rozpoznana w całości kwestia pojawia się od razu. Krótkie kwestie mogą być dopasowane w całości. Dłuższy dialog może zostać rozpoznany już po pierwszym słowie, jeśli jest jednoznaczne lub pomaga kolejność kwestii. Lewy przycisk myszy odsłania tekst bez blokowania kliknięcia w grze.
 
 ## Steam + Proton (Linux)
 
@@ -54,6 +54,8 @@ Aplikacja sprawdza dostępność aktualizacji tłumaczeń co około 2 minuty. Od
 Automatyczne tłumaczenie obejmuje wpisy rozpoznane jako dialogi. Serwer może używać DeepL. GitHub Actions korzysta z Google, a po blokadzie może skorzystać z DeepL. Weryfikacja przez Claude zależy od konfiguracji i dostępnego budżetu. Workflow zapisuje tłumaczenia w `data/pl.csv`, znormalizowane klucze OCR w `data/ocr_updates.json` i publikuje nową paczkę z sumą SHA-256.
 
 ## Wybór płci Detektywa
+
+W prawym górnym rogu kliknij **Wygląd dymka**. Wybierz jednolite tło lub gradient z 2–4 kolorów. Kliknij próbki, aby zmienić kolory i zobaczyć podgląd ze złotą ramką. **Zapisz** od razu zmienia wygląd napisów i zapamiętuje ustawienia na kolejne uruchomienia. Aby wrócić do bordowego gradientu, wybierz **Domyślne**, a potem **Zapisz**.
 
 **Hugin** to postać męska, **Munin** to postać żeńska. Aby zmienić postać, kliknij **Wyłącz napisy**, następnie przycisk z imieniem postaci i **Włącz napisy**. Aplikacja zapamięta wybór. Każde włączenie napisów ponownie wczytuje tłumaczenia dla wybranej postaci. Warianty żeńskie pochodzą z `data/pl_kobieta.csv`.
 

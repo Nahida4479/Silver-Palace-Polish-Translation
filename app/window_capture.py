@@ -83,7 +83,7 @@ class Composite:
         if self.x.xcb_connection_has_error(self.conn):
             raise OSError("Utracono połączenie z X11.")
 
-    def grab(self, width, height):
+    def grab(self, width, height, left=0, top=0):
         import numpy as np
 
         x, conn = self.x, self.conn
@@ -91,7 +91,7 @@ class Composite:
         pixmap = x.xcb_generate_id(conn)
         self.check(self.ext.xcb_composite_name_window_pixmap_checked(conn, self.window, pixmap))
         try:
-            cookie = x.xcb_get_image(conn, 2, pixmap, 0, 0, width, height, 0xffffffff)
+            cookie = x.xcb_get_image(conn, 2, pixmap, left, top, width, height, 0xffffffff)
             error = c.c_void_p()
             reply = x.xcb_get_image_reply(conn, cookie, c.byref(error))
             if error:

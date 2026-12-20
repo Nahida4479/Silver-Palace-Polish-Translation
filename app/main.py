@@ -82,7 +82,7 @@ def gui(auto_subtitles=True):
 
     from PIL import ImageTk
 
-    from app import theme
+    from app import theme, bubble_style
     from app.theme import rounded
 
     if core.IS_WIN:
@@ -112,6 +112,7 @@ def gui(auto_subtitles=True):
             self.photo = None
             self.reader = None
             self.enabled = auto_subtitles
+            self.painted_enabled = None
             self.paks = None
             self.subtitle_request = 0
             self.subtitle_lock = threading.Lock()
@@ -144,7 +145,8 @@ def gui(auto_subtitles=True):
             self.player_icon = c.create_image(0, 0, image=self.portraits.get(self.player_text(), ""),
                                               tags=c.gettags(self.player_button["shape"]))
             c.itemconfigure(self.player_button["label"], anchor="w")
-            self.bubbles = subtitles.Bubbles(self, family)
+            self.bubbles = subtitles.Bubbles(self, family, core.load_state().get("bubble_colors"))
+            self.style_button = self.button("Wygląd dymka", lambda: bubble_style.settings(self, self.bubbles), font(12, "bold"))
             self.note = c.create_text(0, 0, anchor="sw", text=DISCLAIMER, fill="#d9a3ad", font=font(9))
             link_font = font(13, "bold")
             link_font.configure(underline=True)
@@ -199,6 +201,8 @@ def gui(auto_subtitles=True):
             c = self.canvas
             width, height = self.size
             left, right = 44, min(int(width * 0.56), 600)
+            c.coords(self.style_button["shape"], *rounded(width-216, 22, width-22, 65, 14))
+            c.coords(self.style_button["label"], width-119, 43)
             c.coords(self.heading, left, 34)
             c.itemconfigure(self.heading, width=right - left)
             c.coords(self.status, left, c.bbox(self.heading)[3] + 12)
@@ -273,10 +277,11 @@ def gui(auto_subtitles=True):
                 hidden, done = self.blank_requests.get()
                 self.bubbles.blank(hidden)
                 self.after(80, done.set) if hidden and self.bubbles.shown else done.set()
-            self.canvas.itemconfigure(self.subtitles_button["label"], text="Wyłącz napisy" if self.enabled else "Włącz napisy")
-            for item in self.buttons:
-                item["paint"]()
-            self.after(50, self.pump)
+            if self.painted_enabled != self.enabled:
+                self.painted_enabled = self.enabled
+                self.canvas.itemconfigure(self.subtitles_button["label"], text="Wyłącz napisy" if self.enabled else "Włącz napisy")
+                self.subtitles_button["paint"]()
+            self.after(30 if self.reader else 50, self.pump)
 
         def run(self, job, quiet=False):
             if not self.lock.acquire(blocking=False):

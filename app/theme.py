@@ -64,31 +64,54 @@ def portrait(name):
     """Render a circular avatar for the character selector, leaving the source intact."""
     from PIL import ImageDraw
 
-    def source(stem):
-        for suffix in (".png", ".webp"):
-            path = asset(stem + suffix)
-            if path.is_file():
-                return path
-        return None
+    def candidates(stem):
+        folders = []
+        if getattr(sys, "frozen", False):
+            folder = Path(sys.executable).parent
+            folders.append(folder)
+            if folder.name in ("linux", "windows") and folder.parent.name == "dist":
+                folders.append(folder.parent.parent / "app" / "assets")
+        folders.append(asset(stem).parent)
+        for folder in folders:
+            for suffix in (".png", ".webp", ".jpg", ".jpeg"):
+                path = folder / (stem + suffix)
+                if path.is_file():
+                    yield path
 
-    path = source(name.lower())
-    if not path:
-        return None
+    duplicates = set()
     if name == "Munin":
-        hugin = source("hugin")
-        if hugin and hugin.read_bytes() == path.read_bytes():
-            return None
+        for candidate in candidates("hugin"):
+            try:
+                duplicates.add(candidate.read_bytes())
+            except OSError:
+                continue
+    for path in candidates(name.lower()):
+        try:
+            if duplicates and path.read_bytes() in duplicates:
+                continue
+            with Image.open(path) as original:
+                image = original.convert("RGBA")
+            break
+        except (OSError, ValueError, Image.DecompressionBombError):
+            continue
+    else:
+        # Keep the selector usable when a portrait is absent or duplicated.
+        from PIL import ImageFont
+        badge = Image.new("RGBA", (208, 208))
+        draw = ImageDraw.Draw(badge)
+        draw.ellipse((0, 0, 207, 207), fill="#382442", outline=ACCENT, width=5)
+        draw.text((104, 104), name[0], fill=TEXT, anchor="mm", font=ImageFont.load_default(size=118))
+        return badge.resize((52, 52), Image.Resampling.LANCZOS)
 
     # Face centre and crop width relative to the original character artwork.
     cx, cy, scale = {
         "Hugin": (0.434, 0.374, 0.338),
         "Munin": (0.49, 0.373, 0.49),
     }[name]
-    with Image.open(path) as image:
-        side = min(image.size) * scale
-        x = image.width * cx - side / 2
-        y = image.height * cy - side / 2
-        face = image.convert("RGBA").crop((x, y, x + side, y + side))
+    side = min(image.size) * scale
+    x = image.width * cx - side / 2
+    y = image.height * cy - side / 2
+    face = image.crop((x, y, x + side, y + side))
 
     # Supersample the outline so the circle remains smooth on the 58 px button.
     size = 208

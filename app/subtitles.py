@@ -4,27 +4,38 @@ import re
 import sys
 import threading
 import time
+from bisect import bisect_left
 from contextlib import ExitStack
 
-from app.theme import rounded
+from app import bubble_style
 from common.dialogue import SPEAKER, clean, key
 from app import game_process, window_capture
 
 DEBUG = bool(os.environ.get("SPOLSZCZENIE_DEBUG"))
-ROI = (0.05, 0.60, 0.95, 1.0)  # gdzie zwykle jest tekst dialogu: ułamki okna gry (x1, y1, x2, y2)
-CAPTURE_INTERVAL = 0.08
+ROI = (0.14, 0.65, 0.86, 0.94)  # gdzie zwykle jest tekst dialogu: ułamki okna gry (x1, y1, x2, y2)
+CAPTURE_INTERVAL = 0.115
 SLOW_INTERVAL = 0.32
-FULL_EVERY = 1.0
-MISS_LIMIT = 2
-DET_SIDE = 1280
-OCR_THREADS = 2
+MISS_GRACE = 0.75
+REAPPEAR_GUARD = 1.5
+RECHECK_INTERVAL = 1.5
+DET_SIDE = 960
+OCR_THREADS = 1
 STILL = 4
 MAX_JOIN = 4
 PARTIAL_MIN = 5
 LOOKAHEAD = 4
-RED, BORDER, TEXT = "#a3122a", "#ff5c77", "#ffffff"
+RED = "#240e1e"
 KEY = "#010203"
 MISSING = "\0"
+UI_LABELS = {
+    "progress", "stars", "ongoing project", "brainstorm", "thought experiment",
+    "settings", "controls", "graphics", "display", "audio", "account", "language",
+    "key bindings", "restore defaults", "reset", "apply", "save changes", "cancel",
+    "confirm", "back", "function wheel", "open phase plan", "give gift", "switch visitor",
+    "alt", "ctrl", "shift", "tab", "esc", "space", "spacebar", "lmb", "rmb",
+}
+HUD_ACTIONS = {"enter", "exit", "jump", "dash", "walk", "grab", "inspect", "summon mount"}
+
 
 
 class Matcher:
@@ -49,6 +60,7 @@ class Matcher:
                 if first and full:
                     self.first_words.setdefault(first, set()).add(full)
         self.long = [k for k in self.exact if len(k) >= 8]
+        self.prefixes = sorted(self.exact)
         self.translated = sum(not v.startswith(MISSING) for v in self.exact.values())
         self.cursor = -1
 
@@ -56,8 +68,8 @@ class Matcher:
         return len(self.exact)
 
     def predict(self, k):
-        """Kwestie idą po kolei: początek tekstu, który gra dopiero pisze, rozpoznajemy po następnych kwestiach."""
-        if not k:
+        """Only meaningful word prefixes can start a predicted dialogue."""
+        if not k or not any(c.isalpha() for c in k):
             return None
         options = self.first_words.get(k, ())
         if self.cursor >= 0:
@@ -74,13 +86,20 @@ class Matcher:
                 return cand
         return None
 
-    def find(self, text):
+    def find(self, text, early=False):
         k = key(text)
         if k in self.exact:
             return self.exact[k], 101, k, False
         cand = self.predict(k)
         if cand:
             return self.exact[cand], 100, cand, True
+        if early and len(k) >= PARTIAL_MIN and any(c.isalpha() for c in k):
+            # Search the entire index even after a scene jump, before fuzzy matching.
+            pos = bisect_left(self.prefixes, k)
+            if pos < len(self.prefixes) and self.prefixes[pos].startswith(k):
+                if pos + 1 == len(self.prefixes) or not self.prefixes[pos + 1].startswith(k):
+                    cand = self.prefixes[pos]
+                    return self.exact[cand], 100, cand, True
         if len(k) >= 8 and self.long:
             from rapidfuzz import fuzz, process
             hit = process.extractOne(k, self.long, scorer=fuzz.ratio, score_cutoff=88)
@@ -91,14 +110,7 @@ class Matcher:
         found = []
         for i in range(len(lines)):
             for n in range(1, min(MAX_JOIN, len(lines) - i) + 1):
-                hit = self.find(" ".join(t for t, _ in lines[i:i + n]))
-                if details and not hit and self.cursor < 0:
-                    prefix = key(" ".join(t for t, _ in lines[i:i+n]))
-                    if len(prefix) >= PARTIAL_MIN:
-                        candidates = (k for k in self.long if k.startswith(prefix))
-                        first = next(candidates, None)
-                        if first and next(candidates, None) is None:
-                            hit = self.exact[first], 100, first, True
+                hit = self.find(" ".join(t for t, _ in lines[i:i + n]), early=details)
                 if hit:
                     found.append((hit[1], n, i, hit[0], hit[2], hit[3]))
         out, used = [], set()
@@ -183,7 +195,7 @@ class GameWindow:
 
 
 class Reader(threading.Thread):
-    """Two threads: capture (mss, change detection) and OCR (ROI first, whole window as a fallback).
+    """Two threads: capture the dialogue region and recognize its text.
     The UI thread only receives finished results through on_text."""
 
     def __init__(self, matcher, on_text, on_error, blank=None, excluded=None):
@@ -210,7 +222,6 @@ class Reader(threading.Thread):
             x1, x2 = min(xs), max(xs)
             speaker = SPEAKER.match(text)
             if speaker and len(text) > speaker.end():
-                x1 += (x2 - x1) * speaker.end() / len(text)
                 text = text[speaker.end():]
             found.append((round(min(ys) / 12), min(xs), text, (x1 + ox, min(ys) + oy, x2 + ox, max(ys) + oy)))
         return [(text, box) for _, _, text, box in sorted(found)]
@@ -241,11 +252,14 @@ class Reader(threading.Thread):
     def grab(self, sct, rect):
         import numpy as np
         x, y, width, height = rect
+        left, top, right, bottom = self.dialogue_bounds(width, height)
+        w, h = right - left, bottom - top
+        origin = x + left, y + top
         if sys.platform == "win32":
             try:
                 if self.blank and self.blank(True) is False:
                     return None
-                shot = sct.grab({"left": x, "top": y, "width": width, "height": height})
+                shot = sct.grab({"left": origin[0], "top": origin[1], "width": w, "height": h})
                 return np.asarray(shot), (shot.left, shot.top)
             finally:
                 if self.blank:
@@ -255,9 +269,9 @@ class Reader(threading.Thread):
             try:
                 if not self.capture:
                     self.capture = window_capture.Composite(self.game.window)
-                frame = self.capture.grab(width, height)
-                if frame[:, :, :3].any():
-                    return frame, (x, y)
+                frame = self.capture.grab(w, h, left, top)
+                if frame[::4, ::4, :3].any() or frame[:, :, :3].any():
+                    return frame, origin
                 raise OSError("XComposite zwrócił czarny obraz.")
             except OSError as error:
                 if DEBUG:
@@ -267,13 +281,14 @@ class Reader(threading.Thread):
         frame = window_capture.spectacle(width, height)
         if self.game.poll() != rect or self.game.window != self.active_window:
             return None
-        return frame, (x, y)
+        return frame[top:bottom, left:right].copy(), origin
 
     def run(self):
         try:
             self.active_window = None
             started = False
-            last_roi = last_full = None
+            last_roi = None
+            last_read = 0.0
             last_grab, failures = 0.0, 0
             previous = None
             with ExitStack() as stack:
@@ -293,11 +308,11 @@ class Reader(threading.Thread):
                         self.active_window = self.game.window
                         self.close_capture()
                         self.retry_composite = 0
-                        last_roi = last_full = None
+                        last_roi = None
                         if self.showing:
                             self.emit([])
                     if not rect:
-                        self.stopped.wait(1)
+                        self.stopped.wait(0.35)
                         continue
                     if not started:
                         threading.Thread(target=self.ocr_loop, daemon=True).start()
@@ -311,7 +326,7 @@ class Reader(threading.Thread):
                         if result is None:
                             self.stopped.wait(CAPTURE_INTERVAL)
                             continue
-                        frame, origin = result
+                        image, offset = result
                         failures = 0
                     except ValueError:
                         raise
@@ -321,88 +336,134 @@ class Reader(threading.Thread):
                             raise
                         self.stopped.wait(1)
                         continue
-                    h, w = frame.shape[:2]
-                    box = (int(w * ROI[0]), int(h * ROI[1]), int(w * ROI[2]), int(h * ROI[3]))
-                    roi = self.thumb(frame[box[1]:box[3], box[0]:box[2]])
-                    full = self.thumb(frame)
-                    roi_changed, full_changed = self.changed(last_roi, roi), self.changed(last_full, full)
-                    last_roi, last_full = roi, full
-                    if self.retry_ocr.is_set():
+                    roi = self.thumb(image)
+                    now = time.monotonic()
+                    if self.changed(last_roi, roi) or self.retry_ocr.is_set() or now - last_read >= RECHECK_INTERVAL:
                         self.retry_ocr.clear()
-                        roi_changed = full_changed = True
-                    if roi_changed or full_changed:
+                        last_read, last_roi = now, roi
                         try:
-                            pending = self.jobs.get_nowait()
-                            if pending[0] == self.generation:
-                                roi_changed |= pending[-2]
-                                full_changed |= pending[-1]
+                            self.jobs.get_nowait()
                         except queue.Empty:
                             pass
-                        self.jobs.put((self.generation, frame, origin, box, roi_changed, full_changed))
-                    self.stopped.wait(CAPTURE_INTERVAL)
+                        self.jobs.put((self.generation, image, offset))
+                    delay = 0.4 if sys.platform != "win32" and self.capture is None else CAPTURE_INTERVAL
+                    self.stopped.wait(delay)
         except Exception as error:
             self.stopped.set()
             self.on_error(error)
 
     def load_engine(self):
+        import cv2
         from rapidocr_onnxruntime import RapidOCR
+        cv2.setNumThreads(1)
         try:
             return RapidOCR(intra_op_num_threads=OCR_THREADS, inter_op_num_threads=1,
                             det_limit_side_len=DET_SIDE, det_limit_type="max")
         except Exception:
             return RapidOCR()
 
+    @staticmethod
+    def dialogue_bounds(width, height):
+        return tuple(int(f * size) for f, size in zip(ROI, (width, height, width, height)))
+
+    @staticmethod
+    def panel(found, image, ox, oy):
+        if not found:
+            return []
+        h, w = image.shape[:2]
+        boxes = [item[1] for item in found]
+        original = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                    max(b[2] for b in boxes), max(b[3] for b in boxes))
+        box = (ox, oy, ox+w, oy+h, *original)
+        rows = [item[0] for item in found]
+        text = "\n".join(row[0] for row in rows)
+        source = "\n".join(row[1] for row in rows)
+        return [((text, source, min(row[2] for row in rows)), box, max(14, round(h * .10)))]
+
     def read(self, engine, image, ox, oy, span):
         import numpy as np
-        result, _ = engine(np.ascontiguousarray(image[:, :, :3]), use_cls=False)
-        lines = self.lines(result, ox, oy)
+        pixels = np.ascontiguousarray(image[:, :, :3])
+        if pixels.shape[1] > DET_SIDE:
+            import cv2
+            height = round(pixels.shape[0] * DET_SIDE / pixels.shape[1])
+            pixels = cv2.resize(pixels, (DET_SIDE, height), interpolation=cv2.INTER_AREA)
+        result, _ = engine(pixels, use_cls=False)
+        # Filter before joining OCR lines so adjacent keys cannot form a dialogue prefix.
+        lines = []
+        height, width = pixels.shape[:2]
+        for text, box in self.lines(result, ox, oy):
+            cx = ((box[0] + box[2]) / 2 - ox) / width
+            cy = ((box[1] + box[3]) / 2 - oy) / height
+            if not (0.085 <= cx <= 0.915 and 0.10 <= cy <= 0.94):
+                continue
+            label = " ".join(text.casefold().split()).strip("[]")
+            # Counters, prices, timers and keyboard icons are not dialogue.
+            if not any(c.isalpha() for c in label) and label not in {"...", "…"}:
+                continue
+            if re.fullmatch(r"(?:\d+\s*[dhms]\s*)+|\d+\s*(?:ms|fps|xp)", label):
+                continue
+            if label in UI_LABELS or re.fullmatch(r"[a-z0-9]|f[0-9]{1,2}|[a-z]\s+[a-z]", label):
+                continue
+            if (label in HUD_ACTIONS or label == "go") and not (0.38 <= cx <= 0.62 and 0.23 <= cy <= 0.85):
+                continue
+            # Restore absolute screen coordinates after OCR downsampling.
+            scaled = (ox + round((box[0]-ox)*image.shape[1]/width),
+                      oy + round((box[1]-oy)*image.shape[0]/height),
+                      ox + round((box[2]-ox)*image.shape[1]/width),
+                      oy + round((box[3]-oy)*image.shape[0]/height))
+            lines.append((text, scaled))
         if DEBUG:
             print(f"OCR {image.shape[1]}x{image.shape[0]}: {[t for t, _ in lines]}", flush=True)
-        return self.matcher.translate(lines, span, details=True)
+        return self.panel(self.matcher.translate(lines, span, details=True), image, ox, oy)
 
     def ocr_loop(self):
         try:
             engine = self.load_engine()
-            misses, last_full, full_cost = 0, 0.0, 0.0
-            full_match = False
-            last_generation = None
+            last_generation = missing_since = None
+            visible = hidden = None
+            confirm_return = False
             while not self.stopped.is_set():
                 try:
-                    generation, frame, (ox, oy), box, roi_changed, full_changed = self.jobs.get(timeout=0.2)
+                    generation, image, (ox, oy) = self.jobs.get(timeout=0.2)
                 except queue.Empty:
                     continue
                 if generation != self.generation:
                     continue
                 if last_generation != generation:
                     last_generation = generation
-                    full_match, misses, last_full = False, 0, 0.0
-                found, ran = [], False
-                if roi_changed:
-                    ran = True
-                    found = self.read(engine, frame[box[1]:box[3], box[0]:box[2]], ox + box[0], oy + box[1], (ox + box[0], ox + box[2]))
+                    missing_since = visible = hidden = None
+                    confirm_return = False
+                started = time.perf_counter()
+                found = self.read(engine, image, ox, oy, (ox, ox + image.shape[1]))
+                if self.stopped.is_set() or generation != self.generation:
+                    continue
                 now = time.monotonic()
                 if found:
-                    full_match = False
-                if not found and full_changed and (full_match or (
-                        not self.showing and now - last_full >= max(FULL_EVERY, 3 * full_cost))):
-                    ran = True
-                    found = self.read(engine, frame, ox, oy, (ox + frame.shape[1] * ROI[0], ox + frame.shape[1] * ROI[2]))
-                    last_full = time.monotonic()
-                    full_cost = last_full - now
-                    full_match = bool(found) or self.showing
-                if self.stopped.is_set() or not ran or generation != self.generation:
-                    continue
-                if found:
-                    misses = 0
+                    # A fading line can briefly be recognized again after it has gone.
+                    source = found[0][0][1]
+                    if hidden and source == hidden[0] and now - hidden[1] < REAPPEAR_GUARD:
+                        if not confirm_return:
+                            confirm_return = True
+                            self.retry_ocr.set()
+                            continue
+                    missing_since = hidden = None
+                    confirm_return = False
+                    visible = source
                     self.emit(found)
                 else:
-                    misses += 1
+                    confirm_return = False
                     if self.showing:
-                        if misses >= MISS_LIMIT:
-                            full_match = False
+                        # Time the gap from the first failed read. A still frame may
+                        # have gone several seconds without needing another OCR pass.
+                        if missing_since is None:
+                            missing_since = now
+                        if now - missing_since >= MISS_GRACE:
+                            hidden = (visible, now)
                             self.emit([])
                         else:
                             self.retry_ocr.set()
+                # Leave CPU time for the game during continuously changing scenes.
+                self.stopped.wait(min(0.08, (time.perf_counter() - started) * 0.4))
         except Exception as error:
             self.stopped.set()
             self.on_error(error)
@@ -410,7 +471,8 @@ class Reader(threading.Thread):
 
 class Bubbles:
 
-    def __init__(self, root, family):
+    def __init__(self, root, family, colors=None):
+        self.colors = bubble_style.palette(colors)
         self.root, self.family, self.pool, self.shown = root, family, [], []
         self.excluded = sys.platform == "win32"
         self.hidden = self.pressed = False
@@ -449,22 +511,22 @@ class Bubbles:
         pending = False
         for (_, canvas), ((text, source, fraction), _, _) in zip(self.pool, self.shown):
             count = self.progress.get(source, 0)
-            target = max(1, round(len(text) * fraction))
-            if down and not self.pressed:
+            target = len(text)
+            if fraction >= 1 or (down and not self.pressed):
                 count = len(text)
             elif advance and count < target:
-                count += max(1, (target - count) // 6)
+                count = min(target, count + max(1, (target + 6) // 7))
             pending |= count < len(text)
             if count != self.progress.get(source, 0):
                 self.progress[source] = count
                 canvas.itemconfigure("translation", text=text[:count])
         self.pressed = down
-        self.timer = self.root.after(4 if pending else 35, self.animate)
+        self.timer = self.root.after(4, self.animate) if pending else None
 
 
     def make(self):
         import tkinter as tk
-        bg = KEY if sys.platform == "win32" else RED
+        bg = KEY if sys.platform == "win32" else self.colors[0]
         win = tk.Toplevel(self.root, bg=bg)
         win.withdraw()
         win.overrideredirect(True)
@@ -489,30 +551,63 @@ class Bubbles:
             self.x.XFlush(self.display)
         return win, canvas
 
+    def apply_colors(self, colors):
+        self.colors = bubble_style.palette(colors)
+        for (win, canvas), ((text, source, _), box, line_h) in zip(self.pool, self.shown):
+            self.draw(win, canvas, text, box, line_h)
+            canvas.itemconfigure("translation", text=text[:self.progress[source]])
+
     def draw(self, win, canvas, text, box, line_h):
-        x1, y1, x2, y2 = box
-        pad = max(6, int(line_h * 0.3))
-        canvas.delete("all")
-        item = canvas.create_text(pad, pad, anchor="nw", tags="translation", text=text, fill=TEXT, width=max(x2 - x1, 160),
-                                  font=(self.family, -max(13, int(line_h * 0.7)), "bold"))
-        w = int(max(canvas.bbox(item)[2], x2 - x1) + pad * 2)
-        h = int(max(canvas.bbox(item)[3], y2 - y1) + pad * 2)
-        canvas.configure(width=w, height=h)
-        canvas.tag_lower(canvas.create_polygon(rounded(1, 1, w - 1, h - 1, min(18, h // 2)), smooth=True, fill=RED, outline=BORDER, width=2))
-        win.geometry(f"{w}x{h}+{int(x1 - pad)}+{int(y1 - pad)}")
-        if not self.hidden:
+        x1, y1, x2, y2, left, top, right, bottom = box
+        limit_w, limit_h = x2-x1, y2-y1
+        px, py = max(20, round(line_h*.85)), max(14, round(line_h*.55))
+        layout = (box, text, line_h, self.colors)
+        if getattr(canvas, "panel_layout", None) != layout:
+            canvas.panel_layout = layout
+            canvas.delete("all")
+            size = int(line_h)
+            label = canvas.create_text(px, py, anchor="nw", tags="translation",
+                                       text=text, fill=bubble_style.foreground(self.colors),
+                                       width=max(1, limit_w - 2*px), font=(self.family, -size, "bold"))
+            while size > 10 and canvas.bbox(label)[3] + py > limit_h:
+                size -= 1
+                canvas.itemconfigure(label, font=(self.family, -size, "bold"))
+            _, _, tx, ty = canvas.bbox(label)
+            w = min(limit_w, max(tx + px, right-left + 2*px, 72))
+            h = max(ty + py, bottom-top + 2*py, 48)
+            x = max(x1, min(x2-w, (left+right-w)//2))
+            y = max(y1, min(y2-h, (top+bottom-h)//2))
+            canvas.configure(width=w, height=h)
+            canvas.coords(label, max(px, (w-(tx-px))//2), max(py, (h-(ty-py))//2))
+            bubble_style.paint(canvas, w, h, self.colors)
+            win.geometry(f"{w}x{h}+{x}+{y}")
+        if not self.hidden and not win.winfo_ismapped():
             win.deiconify()
             win.lift()
 
     def show(self, found):
+        if found and self.shown and found[0][0][:2] == self.shown[0][0][:2]:
+            old, new = self.shown[0][1], found[0][1]
+            if len(new) == 8 and old[:4] == new[:4]:
+                # Grow only when the game adds more words or wraps to another line.
+                merged = (*old[:4], min(old[4], new[4]), min(old[5], new[5]),
+                          max(old[6], new[6]), max(old[7], new[7]))
+                found = [(found[0][0], merged, found[0][2])]
         if found == self.shown:
             return
-        start = not self.shown and found
+        if found and len(found) == len(self.shown):
+            if all(new[0][:2] == old[0][:2] and new[0][2] <= old[0][2]
+                   and max(abs(a - b) for a, b in zip(new[1], old[1])) <= 6
+                   for new, old in zip(found, self.shown)):
+                return
+        start = self.timer is None and found
         self.progress = {src: self.progress.get(src, 0) for (_, src, _), _, _ in found}
         self.shown = found
         while len(self.pool) < len(found):
             self.pool.append(self.make())
-        for (win, canvas), ((text, src, _), box, line_h) in zip(self.pool, found):
+        for (win, canvas), ((text, src, fraction), box, line_h) in zip(self.pool, found):
+            if fraction >= 1:
+                self.progress[src] = len(text)
             self.draw(win, canvas, text, box, line_h)
             canvas.itemconfigure("translation", text=text[:self.progress[src]])
         for win, _ in self.pool[len(found):]:
