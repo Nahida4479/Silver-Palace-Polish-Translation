@@ -53,7 +53,7 @@ docker run -d \
   --name silver-palace-server \
   --restart unless-stopped \
   --env-file .env \
-  -p 8000:8000 \
+  -p 8005:8000 \
   -v silver-palace-data:/data \
   ghcr.io/nahida4479/silver-palace-polish-translation-serwer:latest
 ```
