@@ -14,12 +14,12 @@
 <img src="https://github.com/Nahida4479/Silver-Palace-Polish-Translation/actions/workflows/build.yml/badge.svg">
 </div>
 
-
+<!-- 
 ## Jak to działa
 
 ![Jak_to_dziala?](./Public/dziala_tlumaczenie.gif)
 <p align="center" style="text-align: center; font-weight: bold;">Program czyta angielski tekst z ekranu przez OCR i w miejscu kwestii postaci pokazuje chmurkę z polskim tłumaczeniem. Menu i przyciski zostają po angielsku. **Program nie zmienia plików gry** więc nie ma ryzyka na zbanowanie konta.
-</p>
+</p> -->
 
 # Windows
 

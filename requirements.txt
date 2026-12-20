@@ -1,0 +1,3 @@
+# Wszystko do uruchamiania, testów i budowania: python -m pip install -r requirements.txt
+-r requirements-dev.txt
+-r scripts/requirements-translate.txt

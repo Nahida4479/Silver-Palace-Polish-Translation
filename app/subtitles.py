@@ -1,3 +1,4 @@
+import os
 import queue
 import re
 import sys
@@ -5,6 +6,7 @@ import threading
 
 from app.theme import rounded
 
+DEBUG = bool(os.environ.get("SPOLSZCZENIE_DEBUG"))
 ROI = (0.05, 0.60, 0.95, 1.0)  # gdzie zwykle jest tekst dialogu: ułamki okna gry (x1, y1, x2, y2)
 CAPTURE_INTERVAL = 0.08
 SLOW_INTERVAL = 0.7
@@ -219,7 +221,28 @@ class Reader(threading.Thread):
         import numpy as np
         region = {"left": rect[0], "top": rect[1], "width": rect[2], "height": rect[3]} if rect else sct.monitors[1]
         shot = sct.grab(region)
-        return np.asarray(shot), (shot.left, shot.top)
+        frame = np.asarray(shot)
+        if sys.platform != "win32" and not frame.any():
+            frame = self.spectacle(sct.monitors[0], region)
+        return frame, (shot.left, shot.top)
+
+    @staticmethod
+    def spectacle(desktop, region):
+        # Wayland: X11 zrzuty są czarne; spectacle (KDE) działa, ale trwa ok. 1 s (shortcut: tylko KDE, inne Wayland - grim/portal)
+        import os
+        import subprocess
+        import tempfile
+        import numpy as np
+        from PIL import Image
+        fd, path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        try:
+            subprocess.run(["spectacle", "-b", "-n", "-f", "-o", path], capture_output=True, timeout=10, check=True)
+            full = np.asarray(Image.open(path).convert("RGBA"))
+        finally:
+            os.unlink(path)
+        x, y = region["left"] - desktop["left"], region["top"] - desktop["top"]
+        return np.ascontiguousarray(full[y:y + region["height"], x:x + region["width"], [2, 1, 0, 3]])  # BGRA jak w mss
 
     def run(self):
         try:
@@ -231,6 +254,9 @@ class Reader(threading.Thread):
             with mss.mss() as sct:
                 while not self.stopped.is_set():
                     rect = self.game.poll()
+                    if DEBUG and rect != getattr(self, "_rect", 0):
+                        self._rect = rect
+                        print(f"OKNO GRY: {rect} (False = aktywne okno to nie gra, None = nieznane)", flush=True)
                     if rect is False:
                         if self.showing:
                             self.emit([])
@@ -246,6 +272,8 @@ class Reader(threading.Thread):
                     try:
                         frame, origin = self.grab(sct, rect)
                         failures = 0
+                        if DEBUG and not frame.any():
+                            print("ZRZUT CZARNY", flush=True)
                     except Exception:
                         failures += 1
                         if failures >= 5:
@@ -285,6 +313,8 @@ class Reader(threading.Thread):
         result, _ = engine(np.ascontiguousarray(image[:, :, :3]), use_cls=False)
         lines = self.lines(result, ox, oy)
         self.seen += len(lines)
+        if DEBUG:
+            print(f"OCR {image.shape[1]}x{image.shape[0]}: {[t for t, _ in lines]}", flush=True)
         return self.matcher.translate(lines, span)
 
     def ocr_loop(self):
