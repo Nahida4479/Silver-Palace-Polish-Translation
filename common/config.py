@@ -2,8 +2,9 @@ import os
 
 REPO = "Nahida4479/Silver-Palace-Polish-Translation"
 RELEASE_PREFIX = f"https://github.com/{REPO}/releases/download/"
-SERVER_URL = os.environ.get("SPOLSZCZENIE_SERVER", "").rstrip("/")
-
+SERVER_URL = os.environ.get(
+    "SPOLSZCZENIE_SERVER", "sp.nahida4479.org"
+).rstrip("/")
 PAK_NAME = "Spolszczenie.json"
 KEYS_URL = "https://formagginoo.github.io/silverpalace-keys/global/keys.json"
 KEYS_FILE = os.environ.get("SPOLSZCZENIE_KEYS", "")
