@@ -23,13 +23,13 @@
 
 # Windows
 
-Odpal pobrany z [najnowszego release](https://github.com/Nahida4479/Silver-Palace-Polish-Translation/releases/latest) plik `.exe`, podaj ścieżkę do gry (jeżeli nie została automatycznie wykryta) i kliknij **Włącz napisy**.
+W [wydaniach](https://github.com/Nahida4479/Silver-Palace-Polish-Translation/releases) znajdź najnowszą wersję oznaczoną `app-v` i uruchom `Spolszczenie-windows.exe`. Napisy włączają się automatycznie. Jeśli aplikacja nie znajdzie instalacji, użyj **Wskaż folder gry**.
 
-Napisy działają w osobnych wątkach niż gra, więc gra i okno aplikacji nie powinny lagować. Najpierw skanowany jest dolny fragment okna gry, gdzie zwykle są dialogi, a gdy w tym miejscu nie zostanie nic znalezione to skanowane jest całe okno. Chmurka pokazuje się tylko, gdy okno Silver Palace jest aktywne. Ponieważ kwestie idą po kolei, tłumaczenie następnej linii pojawia się już po kilku pierwszych literach, zanim gra dopisze resztę.
+OCR sprawdza tytuł i proces aktywnego okna. Najpierw czyta dolną część obrazu, a w razie potrzeby sprawdza całe okno gry. Krótkie kwestie mogą być dopasowane w całości. Dłuższy dialog może zostać rozpoznany już po pierwszym słowie, jeśli jest jednoznaczne lub pomaga kolejność kwestii. Lewy przycisk myszy odsłania tekst bez blokowania kliknięcia w grze.
 
 ## Steam + Proton (Linux)
 
-W terminalu sesji graficznej uruchom poniższe polecenie bez `sudo`. Potrzebujesz Bash, curl, Pythona 3, sha256sum, xdotool, libXfixes i systemd z obsługą `graphical-session.target`.
+W terminalu sesji graficznej uruchom poniższe polecenie bez `sudo`. Potrzebujesz Bash, curl, Pythona 3, sha256sum, xdotool, libXfixes, libxcb z modułem Composite (libxcb-composite.so.0) i systemd z obsługą `graphical-session.target`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Nahida4479/Silver-Palace-Polish-Translation/main/scripts/install-linux.sh | bash
@@ -37,19 +37,23 @@ curl -fsSL https://raw.githubusercontent.com/Nahida4479/Silver-Palace-Polish-Tra
 
 Instalator sprawdza sumę SHA-256, zapisuje aplikację w `~/.local/bin`, uruchamia ją i włącza autostart przy logowaniu do sesji graficznej. Ponowne wykonanie polecenia aktualizuje aplikację i uruchamia ją ponownie.
 
-Aplikacja szuka gry w bibliotekach Steama. Jeśli jej nie znajdzie, kliknij **Wskaż folder gry**. Napisy włączają się automatycznie także przy ręcznym uruchomieniu aplikacji. OCR czeka na aktywne okno gry w X11. Na Waylandzie wykrywanie okna i kliknięć może nie działać. Napisy możesz też włączyć ręcznie przyciskiem **Włącz napisy**. Zielony przycisk **Wyłącz napisy** zatrzymuje tłumaczenie.
+Aplikacja szuka gry w bibliotekach Steama. Jeśli jej nie znajdzie, kliknij **Wskaż folder gry**. Napisy włączają się automatycznie także przy ręcznym uruchomieniu aplikacji. OCR czeka na aktywne okno gry w X11 lub XWayland. Napisy możesz też włączyć ręcznie przyciskiem **Włącz napisy**. Zielony przycisk **Wyłącz napisy** zatrzymuje tłumaczenie.
+
+Aplikacja pobiera obraz okna gry przez XComposite, dzięki czemu napisy mogą pozostać widoczne podczas odczytu. Jeśli XComposite jest niedostępny lub zwraca czarny obraz, aplikacja próbuje użyć **Spectacle** z KDE do przechwycenia aktywnego okna. W tym trybie odczyt może być wolniejszy. Natywne okna Waylanda nie są wykrywane przez xdotool.
 
 Aby zatrzymać aplikację i wyłączyć autostart, wykonaj `systemctl --user disable --now silver-palace-pl.service`.
 
 # System aktualizacji
 
-Po aktualizacji Silver Palace aplikacja sama wysyła na serwer nowo wykryte teksty z gry, których nie ma jeszcze w paczce tłumaczeń (można to też zrobić przyciskiem **Wyślij nowe teksty**). Serwer przyjmuje je dopiero wtedy, gdy zgłosi je co najmniej kilku różnych graczy (domyślnie 3), a potem uruchamia na GitHubie workflow.
+Do wyświetlania znanych dialogów służą indeks OCR dołączony do aplikacji i paczka tłumaczeń `Spolszczenie.json`. Przy pierwszym uruchomieniu potrzebna jest paczka z tłumaczeniami. Jeśli aplikacja nie może odczytać plików PAK, nadal wyświetla znane napisy, ale nie zgłasza nowych dialogów. Nie modyfikuje plików gry.
 
-Workflow pobiera nowe teksty z serwera i tłumaczy je za darmo przez Google Tłumacza (`deep-translator`), małymi paczkami, z przerwami i ponawianiem przy błędach. Imiona, nazwy z `data/nazwy.txt`, znaczniki i tekst w cudzysłowie są chronione przed tłumaczeniem. Potem `Claude Sonnet` po API sprawdza i poprawia tłumaczenia według zasad z `common/claude_review.py` i kontekstu z `data/kontekst.txt`. Gotowe teksty trafiają do `data/pl.csv`, a workflow buduje nową paczkę `Spolszczenie.json` i publikuje ją jako [release]((https://github.com/Nahida4479/Silver-Palace-Polish-Translation/releases/latest)). Aplikacja co 2 minuty sprawdza czy na GitHubie znajduje się nowa wersja następnie ją pobiera i weryfikuje sumę kontrolną (aby nikt nie mógł podmienić paczki tłumaczeń).
+Aplikacja sprawdza dostępność aktualizacji tłumaczeń co około 2 minuty. Odczytuje PAK, aby wykryć brakujące dialogi. Można je też zgłosić przyciskiem **Wyślij nowe teksty**. Po osiągnięciu progu niezależnych zgłoszeń (domyślnie 3) serwer kieruje dialog do tłumaczenia. Gdy kolejka jest pełna, aplikacja ponawia nieprzyjęte zgłoszenia.
+
+Automatyczne tłumaczenie obejmuje wpisy rozpoznane jako dialogi. Serwer może używać DeepL. GitHub Actions korzysta z Google, a po blokadzie może skorzystać z DeepL. Weryfikacja przez Claude zależy od konfiguracji i dostępnego budżetu. Workflow zapisuje tłumaczenia w `data/pl.csv`, znormalizowane klucze OCR w `data/ocr_updates.json` i publikuje nową paczkę z sumą SHA-256.
 
 ## Wybór płci Detektywa
 
-W aplikacji przycisk **Postać** pozwala na przełączenie się między `Hugin` a `Munin` (kobietą a mężczyzną), wybór zostaje zapamiętany na stałe, jednak możesz zmienić płeć w każdej chwili. Domyślne tłumaczenie z `data/pl.csv` jest dla mężczyzny. Wersje kwestii dla kobiety trafiają do `data/pl_kobieta.csv`. 
+**Hugin** to postać męska, **Munin** to postać żeńska. Aby zmienić postać, kliknij **Wyłącz napisy**, następnie przycisk z imieniem postaci i **Włącz napisy**. Aplikacja zapamięta wybór. Każde włączenie napisów ponownie wczytuje tłumaczenia dla wybranej postaci. Warianty żeńskie pochodzą z `data/pl_kobieta.csv`.
 
 ## Budowanie aplikacji lokalnie
 

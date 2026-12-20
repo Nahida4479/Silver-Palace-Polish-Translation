@@ -91,7 +91,8 @@ class SubtitlesTest(unittest.TestCase):
         self.assertEqual(m.translate([("Server Selecti0n", box)])[0][0], "Wybór serwera")
         two = m.translate([("You found the hidden", (10, 100, 300, 130)), ("key in the old library.", (12, 135, 280, 165))])
         self.assertEqual(two, [("Znalazłeś ukryty klucz w starej bibliotece.", (10, 100, 300, 165), 30)])
-        self.assertEqual(m.translate([("OK", box), ("Europe", box), ("Confirm", box)]), [])
+        self.assertEqual(m.translate([("OK", box), ("Europe", box), ("Confirm", box)]),
+                         [("OK", box, 20), ("Potwierdź.", box, 20)])
         missing = Matcher([("Not translated yet, sorry.", None)]).translate([("Not translated yet, sorry.", box)])
         self.assertEqual(missing[0][0], "\0Not translated yet, sorry.")
 

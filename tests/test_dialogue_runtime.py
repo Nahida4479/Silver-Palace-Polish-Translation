@@ -1,0 +1,79 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from app import core, game_process, subtitles
+from common import config, gamepak
+from common.dialogue import index_rows
+
+
+class DialogueRuntimeTest(unittest.TestCase):
+    def test_owner_and_title(self):
+        self.assertFalse(subtitles.GameWindow.is_game("Silver Palace Polish Translation"))
+        for image in ("firefox.exe", "steam.exe", "SilverPalaceLauncher.exe"):
+            self.assertFalse(game_process.matches(image))
+        self.assertTrue(game_process.matches(r"Z:\Games\SilverPalace\Binaries\Win64\SilverPalace-Win64-Shipping.exe"))
+        self.assertTrue(game_process.matches("Z:/Games/Client/Binaries/Win64/Client-Win64-Shipping.exe", Path("/Games/Client")))
+        self.assertFalse(game_process.matches("Z:/Other/Binaries/Win64/Other-Win64-Shipping.exe", Path("/Games/Client")))
+        output = "Silver Palace\n42\nWINDOW=9\nX=12\nY=20\nWIDTH=640\nHEIGHT=480"
+        with patch("subprocess.run", return_value=Mock(returncode=0, stdout=output)), \
+                patch.object(game_process, "owns_game", side_effect=[False, True]) as check:
+            game = subtitles.GameWindow()
+            self.assertFalse(game.linux())
+            self.assertEqual(game.linux(), (12, 20, 640, 480))
+            check.assert_called_with(42, None)
+
+    def test_short_and_partial_lines(self):
+        matcher = subtitles.Matcher([("Seriously?", "Serio?"), ("Go home now!", "Wracaj do domu!"),
+                                     ("Run outside.", "Biegnij na zewnątrz."), ("…", "…")])
+        self.assertEqual(matcher.find("Seriously?")[0], "Serio?")
+        self.assertEqual(matcher.find("…")[0], "…")
+        self.assertTrue(matcher.find("Go")[3])
+        self.assertEqual(matcher.find("Go")[0], "Wracaj do domu!")
+        self.assertIsNone(subtitles.Matcher([("Go home", "Do domu"), ("Go away", "Idź")]).find("Go"))
+
+    def test_variant_and_downloaded_index_without_game(self):
+        table = "c_scenario_test_en"
+        rows = [{"namespace": table, "key": "1", "source_crc": 23, "source": "Seriously?"}]
+        payload = {"tables": {table: {"1": [23, "Serio?"]}}, "female": {table: {"1": "Naprawdę?"}},
+                   "ocr": dict(index_rows(rows))}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(core, "bundle_path", return_value=Path(tmp)/"test.json"), \
+                patch.object(gamepak, "english_texts", side_effect=OSError("PAK")) as read, \
+                patch.object(core, "female_player", side_effect=[False, True]):
+            core.bundle_path().write_text(json.dumps(payload))
+            self.assertEqual(core.subtitle_pairs(), [("seriously", "Serio?")])
+            self.assertEqual(core.subtitle_pairs(), [("seriously", "Naprawdę?")])
+            read.assert_not_called()
+
+    def test_cache_invalidated_on_change(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(core, "game_keys", return_value=[]), \
+                patch.object(gamepak, "english_texts", return_value={("c_scenario_en", 1): "Hi!"}) as extract:
+            paks = Path(tmp)/"Content"/"Paks"
+            paks.mkdir(parents=True)
+            file = paks/"pakchunk1-EnglishText-WindowsClient.pak"
+            file.write_bytes(b"a")
+            core.game_sources(paks)
+            core.game_sources(paks)
+            self.assertEqual(extract.call_count, 1)
+            file.write_bytes(b"abc")
+            core.game_sources(paks)
+            self.assertEqual(extract.call_count, 2)
+
+    def test_queued_retry_is_not_marked_sent(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(core, "state_file", return_value=Path(tmp)/"state.json"), \
+                patch.object(config, "SERVER_URL", "https://example.test"), \
+                patch.object(core, "find_missing", return_value=("1", [{"hash": "a"}, {"hash": "b"}])), \
+                patch.object(core, "api", return_value={"accepted": 1, "retry": ["b"]}):
+            self.assertEqual(core.submit_missing(Path("."), lambda _: None), 1)
+            self.assertEqual(core.load_state()["submitted"], ["a"])
+            self.assertEqual(core.load_state()["unsent"], 1)
+
+    def test_read_error_skips_upload(self):
+        with patch.object(config, "SERVER_URL", "https://example.test"), patch.object(core, "load_state", return_value={}), \
+                patch.object(core, "load_tables", return_value={}), patch.object(core, "game_sources", side_effect=OSError()), \
+                patch.object(core, "api") as send:
+            with self.assertRaises(core.SourceUnavailable):
+                core.submit_missing(Path("."), lambda _: None)
+            send.assert_not_called()

@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()
+os.environ["APPDATA"] = os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()
 
 import hashlib
 import json
@@ -73,7 +73,9 @@ class AppTest(unittest.TestCase):
         tables = {story: {"1": [gamepak.source_crc("Hello"), "Cześć"], "2": [gamepak.source_crc("Old bye"), "Pa"]},
                   "c_en": {"5": [gamepak.source_crc("Menu"), "Menu PL"], "1955100006": [gamepak.source_crc("This breeze feels great..."), "Ten wiatr jest cudowny..."],
                            "1010000007": [gamepak.source_crc("Please select your reward first."), "Najpierw wybierz nagrodę."]}}
-        payload = json.dumps({"tables": tables}).encode()
+        ocr = {story + ":1": [gamepak.source_crc("Hello"), "hello"],
+               "c_en:1955100006": [gamepak.source_crc("This breeze feels great..."), "this breeze feels great"]}
+        payload = json.dumps({"tables": tables, "ocr": ocr}).encode()
         manifest = {"version": 1, "sha256": hashlib.sha256(payload).hexdigest(), "url": f"{config.RELEASE_PREFIX}v1/{config.PAK_NAME}"}
         with mock.patch.object(core, "api", return_value=manifest), \
                 mock.patch.object(core, "download", lambda url, dest, expected: dest.write_bytes(payload)):
@@ -82,9 +84,10 @@ class AppTest(unittest.TestCase):
         english = {(story, 1): "Hello", (story, 2): "Bye", (story, 3): "New", ("c_en", 5): "Menu", ("c_en", 1955100006): "This breeze feels great...",
                    ("c_en", 1010000007): "Please select your reward first.", ("c_en", 6): "Settings"}
         with mock.patch.object(gamepak, "english_texts", return_value=english), mock.patch.object(core, "game_keys", return_value=[]):
-            self.assertEqual(core.subtitle_pairs(Path(".")), [("Hello", "Cześć"), ("Bye", None), ("New", None), ("This breeze feels great...", "Ten wiatr jest cudowny...")])
+            with mock.patch.object(gamepak, "english_texts", side_effect=OSError("PAK")):
+                self.assertEqual(core.subtitle_pairs(), [("hello", "Cześć"), ("this breeze feels great", "Ten wiatr jest cudowny...")])
             build, missing = core.find_missing(Path("."))
-        self.assertEqual(sorted(m["key"] for m in missing), ["2", "3", "6"])
+        self.assertEqual(sorted(m["key"] for m in missing), ["2", "3"])
 
     def test_sync_rejects_bad_bundle(self):
         payload = b'{"tables": {"../x": {}}}'
@@ -101,6 +104,7 @@ class AppTest(unittest.TestCase):
         messages = []
         missing = [{"hash": str(i).zfill(64), "namespace": "", "key": str(i), "source_crc": 0, "source": "x"} for i in range(config.MAX_BATCH + 5)]
         with mock.patch.object(core, "find_missing", return_value=("b", missing)), mock.patch.object(core, "api") as api:
+            api.return_value = {"accepted": config.MAX_BATCH}
             core.submit_missing(Path("."), messages.append)
             core.submit_missing(Path("."), messages.append)
             self.assertEqual(api.call_count, 1)
@@ -109,6 +113,7 @@ class AppTest(unittest.TestCase):
             state = core.load_state()
             state["last_submit"] -= 31
             core.save_state(state)
+            api.return_value = {"accepted": 5}
             core.submit_missing(Path("."), messages.append)
             self.assertEqual(api.call_count, 2)
             self.assertEqual(core.load_state()["unsent"], 0)

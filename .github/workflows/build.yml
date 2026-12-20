@@ -75,6 +75,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data/pl.csv
+          if [ -f data/ocr_updates.json ]; then git add data/ocr_updates.json; fi
           if [ -f data/claude_usage.json ]; then git add data/claude_usage.json; fi
           if ! git diff --cached --quiet; then
             git commit -m "Nowe tłumaczenia z serwera ($TAG)"

@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 
 from common import config, deepl
+from common.dialogue import is_dialogue
 from common.data import string_hash
 from server import db
 
@@ -189,6 +190,12 @@ def worker():
 @asynccontextmanager
 async def lifespan(_):
     db.init()
+    # Do not let old UI entries occupy the front of the translation queue.
+    with db.connect() as con:
+        con.create_function("dialogue", 3, is_dialogue)
+        con.execute("""UPDATE strings SET status='ignored'
+                       WHERE status IN ('queued','ready','translated')
+                       AND NOT dialogue(namespace, key, source)""")
     stop.clear()
     threading.Thread(target=worker, daemon=True).start()
     yield
@@ -227,12 +234,17 @@ def submit(body: Submit, request: Request):
             raise HTTPException(400, "Niepoprawny hash")
     reporter = hmac.new(IP_SALT.encode(), client_ip(request).encode(), "sha256").hexdigest()[:32]
     now, known, queued = time.time(), 0, 0
+    retry = []
     with db.connect() as con:
+        con.execute("BEGIN IMMEDIATE")
         room = MAX_QUEUED - con.execute("SELECT COUNT(*) FROM strings WHERE status = 'queued'").fetchone()[0]
         for line in body.strings:
+            if not is_dialogue(line.namespace, line.key, line.source):
+                continue
             row = con.execute("SELECT status FROM strings WHERE hash = ?", (line.hash,)).fetchone()
             if row is None:
                 if room <= 0:
+                    retry.append(line.hash)
                     continue
                 room -= 1
                 con.execute(
@@ -252,7 +264,10 @@ def submit(body: Submit, request: Request):
                 count = con.execute("SELECT COUNT(*) FROM reports WHERE hash = ?", (line.hash,)).fetchone()[0]
                 if count >= MIN_REPORTERS:
                     con.execute("UPDATE strings SET status = 'ready', updated = ? WHERE hash = ?", (now, line.hash))
-    return {"accepted": len(body.strings), "known": known, "queued": queued}
+    result = {"accepted": queued + known, "known": known, "queued": queued}
+    if retry:
+        result["retry"] = retry
+    return result
 
 
 @app.post("/v1/status")
@@ -273,7 +288,7 @@ def status(body: Hashes):
 def pending():
     with db.connect() as con:
         rows = con.execute(
-            "SELECT hash, namespace, key, source_crc, text FROM strings WHERE status = 'translated' ORDER BY updated LIMIT ?",
+            "SELECT hash, namespace, key, source_crc, text, source FROM strings WHERE status = 'translated' ORDER BY updated LIMIT ?",
             (config.MAX_RELEASE,),
         ).fetchall()
     return {"strings": [dict(r) for r in rows]}

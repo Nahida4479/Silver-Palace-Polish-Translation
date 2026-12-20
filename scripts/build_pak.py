@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from common import config, gamepak
+from common.dialogue import index_rows
 from common.data import HEX64, PL_FIELDS, read_csv, write_csv
 
 
@@ -47,13 +48,15 @@ def female_entries(pl_rows, female_rows):
     return [(known[h]["namespace"], known[h]["key"], text) for h, text in texts.items() if h in known]
 
 
-def build(items, out_dir, female=()):
+def build(items, out_dir, female=(), ocr=None):
     tables, variant = {}, {}
     for table, key, crc, text in items:
         tables.setdefault(table, {})[key] = [crc, text]
     for table, key, text in female:
         variant.setdefault(table, {})[key] = text
     bundle = {"tables": tables, "female": variant} if variant else {"tables": tables}
+    if ocr:
+        bundle["ocr"] = ocr
     data = json.dumps(bundle, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
     gamepak.load_bundle(data)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -75,15 +78,21 @@ def main():
     args = parser.parse_args()
 
     pl_rows, hashes, review = read_csv(args.pl), [], []
+    index_path = args.pl.with_name("ocr_updates.json")
+    updates = json.loads(index_path.read_text(encoding="utf-8")) if index_path.exists() else {}
     if args.pending:
         pending = json.loads(args.pending.read_text(encoding="utf-8"))
         pl_rows, hashes = merge(pl_rows, pending.get("strings", []))
+        additions = dict(index_rows(pending.get("strings", [])))
+        if additions:
+            updates.update(additions)
+            index_path.write_text(json.dumps(updates, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         review = [h for h in pending.get("review", []) if isinstance(h, str) and HEX64.fullmatch(h)]
         write_csv(args.pl, pl_rows, PL_FIELDS)
     items = entries(pl_rows, read_csv(args.overrides))
     if not items:
         sys.exit("Brak tłumaczeń w pl.csv")
-    digest = build(items, args.out, female_entries(pl_rows, read_csv(args.female)))
+    digest = build(items, args.out, female_entries(pl_rows, read_csv(args.female)), updates)
     print(f"{config.PAK_NAME}: {len(items)} tekstów, sha256 {digest}")
     if args.local:
         from app import core

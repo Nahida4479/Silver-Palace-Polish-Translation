@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from common import config, deepl
+from common.dialogue import is_dialogue
 from common.claude_review import Budget, Reviewer
 from common.data import HEX64, read_csv, tokens
 from common.google import Google, load_names, protected_kept
@@ -61,7 +62,8 @@ def main():
     pending = load_json(args.pending, {"strings": []})
     strings = pending.get("strings", []) if isinstance(pending, dict) else []
     taken = {row.get("hash") for row in strings if isinstance(row, dict)}
-    ready = [row for row in load_json(args.ready, {}).get("strings", []) if valid_source(row) and row["hash"] not in taken]
+    ready = [row for row in load_json(args.ready, {}).get("strings", []) if valid_source(row) and row["hash"] not in taken
+             and is_dialogue(row["namespace"], row["key"], row["source"])]
     ready = ready[:max(0, config.MAX_RELEASE - len(strings))]
     if not ready:
         print("Brak nowych tekstów do tłumaczenia")
@@ -121,7 +123,7 @@ def main():
             added.append({**row, "text": translated[row["source"]]})
         elif row["source"] in failed:
             review.append(row["hash"])
-    fields = ("hash", "namespace", "key", "source_crc", "text")
+    fields = ("hash", "namespace", "key", "source_crc", "text", "source")
     pending = {"strings": strings + [{f: row[f] for f in fields} for row in added], "review": review}
     args.pending.write_text(json.dumps(pending, ensure_ascii=False), encoding="utf-8")
     left = len(ready) - len(added) - len(review)

@@ -1,9 +1,11 @@
+import gzip
 import hashlib
 import json
 import os
 import re
 import ssl
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -12,6 +14,7 @@ import certifi
 
 from common import config, gamepak
 from common.data import HEX64, string_hash
+from common.dialogue import is_dialogue
 
 IS_WIN = sys.platform == "win32"
 SSL = ssl.create_default_context(cafile=certifi.where())
@@ -42,6 +45,16 @@ def save_state(state):
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, path)
+
+
+_state_lock = threading.Lock()
+
+
+def update_state(**changes):
+    with _state_lock:
+        current = load_state()
+        current.update(changes)
+        save_state(current)
 
 
 def server_url():
@@ -263,9 +276,7 @@ def sync(log, quiet=False):
     if not valid_manifest(manifest):
         raise ValueError("Serwer zwrócił niepoprawny manifest")
     expected, version = manifest["sha256"], manifest["version"]
-    state = load_state()
-    state["last_check"] = time.time()
-    save_state(state)
+    update_state(last_check=time.time())
     bundle = bundle_path()
     if bundle.is_file() and sha256_file(bundle) == expected:
         if not quiet:
@@ -280,9 +291,7 @@ def sync(log, quiet=False):
         staged.unlink()
         raise
     os.replace(staged, bundle)
-    state = load_state()
-    state.update(version=version, sha256=expected)
-    save_state(state)
+    update_state(version=version, sha256=expected)
     log(f"Pobrano tłumaczenie w wersji {version}.")
     return True
 
@@ -292,38 +301,56 @@ def female_player():
 
 
 def set_female_player(female):
-    state = load_state()
-    state["player"] = "female" if female else "male"
-    save_state(state)
+    update_state(player="female" if female else "male")
 
 
 def load_tables():
     return gamepak.load_bundle(bundle_path().read_bytes(), female_player()) if bundle_path().is_file() else {}
 
 
-DIALOGUE_GROUPS = {"1145", "1530", "1531", "1533", "1540", "1560", "1570", "1580", "1590", "1750", "1751", "1752",
-                   "1840", "1890", "1911", "1954", "1955", "1956", "1958", *map(str, range(7501, 7531))}
+_sources = {}
+_source_lock = threading.Lock()
 
 
-def is_dialogue(table, id_, text):
-    if table.startswith("c_scenario"):
-        return True
-    if table != "c_en" or str(id_)[:4] not in DIALOGUE_GROUPS:
-        return False
-    plain = re.sub(r"\{(Second)?Player\w*\}(\|(gender)?\([^()]*\))?|<(Second)?PlayerName>", "X", text).strip()
-    return not re.search(r"[<>{}]", plain) and len(plain.split()) >= 2 and plain[-1:] in ".!?…—~\"'’”)"
+def game_sources(paks):
+    """Reuse a single successful extraction until the installed text files change."""
+    files = gamepak.text_paks(paks)
+    stamps = []
+    for path in files:
+        stat = path.stat()
+        stamps.append((str(path), stat.st_size, stat.st_mtime_ns))
+    signature = (str(paks), tuple(stamps))
+    with _source_lock:
+        if signature not in _sources:
+            rows = gamepak.english_texts(paks, game_keys())
+            if not rows:
+                raise ValueError("Brak angielskich tekstów w plikach gry.")
+            _sources.clear()
+            if files:
+                _sources[signature] = rows
+            return rows
+        return _sources[signature]
 
 
-def subtitle_pairs(paks):
-    tables = load_tables()
-    if not tables:
-        raise ValueError("Brak tłumaczenia. Zbuduj je: python -m scripts.build_pak --local (albo sprawdź internet).")
+def subtitle_pairs():
+    """Use the bundled OCR index even on the first launch without readable game files."""
+    path = bundle_path()
+    if not path.is_file():
+        raise ValueError("Brak tłumaczenia. Pobierz paczkę tłumaczeń lub sprawdź internet.")
+    female = female_player()
+    payload = path.read_bytes()
+    entries = {}
+    tables = gamepak.load_bundle(payload, female, entries)
+    from app.theme import asset
+    index = asset("ocr.json.gz")
+    with gzip.open(index, "rt", encoding="utf-8") as stream:
+        entries = {**json.load(stream), **entries}
     pairs = []
-    for (table, id_), text in gamepak.english_texts(paks, game_keys()).items():
-        if not is_dialogue(table, id_, text):
-            continue
-        entry = tables.get(table, {}).get(str(id_))
-        pairs.append((text, entry[1] if entry and entry[0] == gamepak.source_crc(text) else None))
+    for ident, record in entries.items():
+        table, id_ = ident.split(":", 1)
+        entry = tables.get(table, {}).get(id_)
+        if entry and entry[0] == record[0]:
+            pairs.append((record[2] if female and len(record) > 2 else record[1], entry[1]))
     return pairs
 
 
@@ -334,9 +361,19 @@ def game_build(paks):
     return max(versions, key=lambda v: tuple(map(int, v.split("."))), default="nieznana")
 
 
+class SourceUnavailable(ValueError):
+    pass
+
+
 def find_missing(paks):
     tables, missing = load_tables(), []
-    for (table, id_), text in gamepak.english_texts(paks, game_keys()).items():
+    try:
+        sources = game_sources(paks)
+    except Exception as error:
+        raise SourceUnavailable("Nie udało się odczytać PAK. Wysyłanie pominięte.") from error
+    for (table, id_), text in sources.items():
+        if not is_dialogue(table, id_, text):
+            continue
         crc = gamepak.source_crc(text)
         entry = tables.get(table, {}).get(str(id_))
         if (entry and entry[0] == crc) or len(text) > config.MAX_SOURCE_CHARS:
@@ -367,19 +404,24 @@ def submit_missing(paks, log, quiet=False):
     new = [m for m in missing if m["hash"] not in sent]
     batch = take_batch(new)
     if batch:
-        api("POST", "/v1/submit", {"game_build": build, "strings": batch})
+        reply = api("POST", "/v1/submit", {"game_build": build, "strings": batch})
+        if not isinstance(reply, dict):
+            raise ValueError("Brak potwierdzenia serwera.")
+        retry = set(reply.get("retry", []))
+        batch = [item for item in batch if item["hash"] not in retry]
+        if reply.get("accepted") != len(batch):
+            raise ValueError("Niepełne potwierdzenie serwera. Ponowię wysyłanie.")
         sent.update(m["hash"] for m in batch)
-        state["last_submit"] = time.time()
     rest = len(new) - len(batch)
-    state.update(
+    update_state(
+        last_submit=time.time() if new else state.get("last_submit", 0),
         game_build=build,
         submitted=sorted(sent),
         unsent=rest,
-        pending=sorted(m["hash"] for m in missing),
+        pending=sorted(m["hash"] for m in missing if m["hash"] in sent),
         poll_delay=60,
         next_poll=time.time() + 60,
     )
-    save_state(state)
     if batch or not quiet:
         log(f"Teksty bez tłumaczenia: {len(missing)}, wysłano: {len(batch)}" + (f", reszta ({rest}) za {SUBMIT_COOLDOWN} s." if rest else "."))
     return len(batch)
@@ -398,8 +440,7 @@ def poll(log):
         statuses.update(result if isinstance(result, dict) else {})
     ready = [h for h in pending if statuses.get(h) == "translated"]
     delay = min(state.get("poll_delay", 60) * 2, 3600)
-    state.update(pending=[h for h in pending if statuses.get(h) == "pending"], poll_delay=delay, next_poll=time.time() + delay)
-    save_state(state)
+    update_state(pending=[h for h in pending if statuses.get(h) == "pending"], poll_delay=delay, next_poll=time.time() + delay)
     if ready:
         log(f"Serwer przetłumaczył {len(ready)} nowych tekstów.")
     return bool(ready)

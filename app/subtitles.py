@@ -3,15 +3,19 @@ import queue
 import re
 import sys
 import threading
+import time
+from contextlib import ExitStack
 
 from app.theme import rounded
+from common.dialogue import SPEAKER, clean, key
+from app import game_process, window_capture
 
 DEBUG = bool(os.environ.get("SPOLSZCZENIE_DEBUG"))
 ROI = (0.05, 0.60, 0.95, 1.0)  # gdzie zwykle jest tekst dialogu: ułamki okna gry (x1, y1, x2, y2)
 CAPTURE_INTERVAL = 0.08
 SLOW_INTERVAL = 0.32
 FULL_EVERY = 1.0
-MISS_LIMIT = 1
+MISS_LIMIT = 2
 DET_SIDE = 1280
 OCR_THREADS = 2
 STILL = 4
@@ -20,33 +24,6 @@ PARTIAL_MIN = 5
 LOOKAHEAD = 4
 RED, BORDER, TEXT = "#a3122a", "#ff5c77", "#ffffff"
 KEY = "#010203"
-VARIANT = re.compile(r'<InputTypeOnly Type="Keyboard">(.*?)</InputTypeOnly>', re.S)
-GENDER = re.compile(r"\{(\w*)\}\|(?:gender)?\(([^()]*)\)")
-GENDER_TAG = re.compile(r"<Gender\s+M=\{([^{}]*)\}\s+F=\{([^{}]*)\}>")
-TAG = re.compile(r"<[^<>]*>")
-SPEAKER = re.compile(r"[^:|]{1,30}\|[^:|]{1,40}:\s*")
-PLACEHOLDER = re.compile(r"\{[^{}]*\}")
-
-
-def clean(text, female=False):
-    variant = VARIANT.search(text)
-    text = variant.group(1) if variant else text
-
-    def pick(match):
-        options = match.group(2).split(",")
-        return options[min(int(female != ("Second" in match.group(1))), len(options) - 1)]
-
-    text = GENDER_TAG.sub(lambda m: m.group(2 if female else 1), GENDER.sub(pick, text))
-    text = PLACEHOLDER.sub("…", TAG.sub("", text)).strip()
-    if re.fullmatch(r"\S(\s+\S)+", text) and re.search(r"\S {2}\S", text):
-        text = " ".join("".join(word.split()) for word in re.split(r"\s{3,}", text))
-    return re.sub(r"\s+", " ", text)
-
-
-def key(text):
-    return re.sub(r"[\W_]+", "", text.lower())
-
-
 MISSING = "\0"
 
 
@@ -56,7 +33,7 @@ class Matcher:
         self.exact = {}
         for source, pl in sorted(cleaned, key=lambda pair: (pair[1] is None, "{" in pair[0])):
             k = key(source)
-            if len(source.split()) >= 2 and len(k) >= 3:
+            if k:
                 self.exact.setdefault(k, clean(pl, female) if pl is not None else MISSING + source)
         self.order, self.pos = [], {}
         for source, _ in cleaned:
@@ -64,6 +41,13 @@ class Matcher:
             if k in self.exact and k not in self.pos:
                 self.pos[k] = len(self.order)
                 self.order.append(k)
+        self.first_words = {}
+        for source, _ in cleaned:
+            words = source.split()
+            if len(words) > 1:
+                first, full = key(words[0]), key(source)
+                if first and full:
+                    self.first_words.setdefault(first, set()).add(full)
         self.long = [k for k in self.exact if len(k) >= 8]
         self.translated = sum(not v.startswith(MISSING) for v in self.exact.values())
         self.cursor = -1
@@ -73,6 +57,16 @@ class Matcher:
 
     def predict(self, k):
         """Kwestie idą po kolei: początek tekstu, który gra dopiero pisze, rozpoznajemy po następnych kwestiach."""
+        if not k:
+            return None
+        options = self.first_words.get(k, ())
+        if self.cursor >= 0:
+            following = self.order[self.cursor + 1:self.cursor + 1 + LOOKAHEAD]
+            matches = [item for item in following if item in options]
+            if len(matches) == 1:
+                return matches[0]
+        if len(options) == 1:
+            return next(iter(options))
         if self.cursor < 0 or len(k) < PARTIAL_MIN:
             return None
         for cand in self.order[self.cursor:self.cursor + 1 + LOOKAHEAD]:
@@ -129,12 +123,13 @@ class GameWindow:
     """Finds the focused Silver Palace window. poll() -> False (game not focused), None (unknown: pause capture) or (x, y, w, h)."""
 
     def __init__(self):
-        self.linux_ok = sys.platform != "win32"
+        self.window = None
+        self.game_dir = None
 
     @staticmethod
     def is_game(title):
         name = re.sub(r"[^a-z0-9]", "", title.lower())
-        return "silverpalace" in name and "spolszczenie" not in name
+        return "silverpalace" in name and not any(x in name for x in ("spolszczenie", "polishtranslation", "launcher"))
 
     def poll(self):
         return self.windows() if sys.platform == "win32" else self.linux()
@@ -143,36 +138,44 @@ class GameWindow:
         import ctypes
         from ctypes import wintypes
         user32 = ctypes.windll.user32
-        hwnd = user32.GetForegroundWindow()
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        hwnd = wintypes.HWND(user32.GetForegroundWindow())
         if not hwnd or user32.IsIconic(hwnd):
             return False
         title = ctypes.create_unicode_buffer(256)
         user32.GetWindowTextW(hwnd, title, 256)
         if not self.is_game(title.value):
             return False
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not game_process.owns_game(pid.value, self.game_dir):
+            return False
+        self.window = hwnd.value
         rect, origin = wintypes.RECT(), wintypes.POINT(0, 0)
         user32.GetClientRect(hwnd, ctypes.byref(rect))
         user32.ClientToScreen(hwnd, ctypes.byref(origin))
         return (origin.x, origin.y, rect.right, rect.bottom) if rect.right > 64 and rect.bottom > 64 else False
 
     def linux(self):
-        if not self.linux_ok:
-            return None
         import subprocess
         try:
-            out = subprocess.run(["xdotool", "getactivewindow", "getwindowname", "getwindowgeometry", "--shell"],
-                                 capture_output=True, text=True, timeout=2)
-        except (OSError, subprocess.SubprocessError):
-            self.linux_ok = False
+            out = subprocess.run(["xdotool", "getactivewindow", "getwindowname", "getwindowpid", "getwindowgeometry", "--shell"],
+                                 capture_output=True, text=True, errors="replace", timeout=2,
+                                 env=window_capture.desktop_env())
+        except FileNotFoundError as error:
+            raise ValueError("Brak xdotool. Zainstaluj go, aby wykrywać okno gry.") from error
+        except subprocess.TimeoutExpired:
             return None
         if out.returncode != 0:
-            self.linux_ok = out.stderr.strip() == "" or "BadWindow" in out.stderr
-            return None if not self.linux_ok else False
+            return False
         lines = out.stdout.splitlines()
-        if not lines or not self.is_game(lines[0]):
+        if len(lines) < 2 or not self.is_game(lines[0]):
             return False
         geo = dict(line.split("=", 1) for line in lines[1:] if "=" in line)
         try:
+            if not game_process.owns_game(int(lines[1]), self.game_dir):
+                return False
+            self.window = int(geo["WINDOW"], 0)
             x, y, w, h = (int(geo[k]) for k in ("X", "Y", "WIDTH", "HEIGHT"))
         except (KeyError, ValueError):
             return None
@@ -190,8 +193,11 @@ class Reader(threading.Thread):
         self.stopped = threading.Event()
         self.jobs = queue.Queue(maxsize=1)
         self.showing = False
-        self.seen = 0
         self.game = GameWindow()
+        self.capture = None
+        self.retry_composite = 0
+        self.generation = 0
+        self.retry_ocr = threading.Event()
 
     def stop(self):
         self.stopped.set()
@@ -227,87 +233,112 @@ class Reader(threading.Thread):
         self.showing = bool(found)
         self.on_text(found)
 
+    def close_capture(self):
+        if self.capture:
+            self.capture.close()
+            self.capture = None
+
     def grab(self, sct, rect):
         import numpy as np
-        region = {"left": rect[0], "top": rect[1], "width": rect[2], "height": rect[3]} if rect else sct.monitors[1]
-        shot = sct.grab(region)
-        frame = np.asarray(shot)
-        if sys.platform != "win32" and not frame.any():
-            frame = self.spectacle(sct.monitors[0], region)
-        return frame, (shot.left, shot.top)
+        x, y, width, height = rect
+        if sys.platform == "win32":
+            try:
+                if self.blank and self.blank(True) is False:
+                    return None
+                shot = sct.grab({"left": x, "top": y, "width": width, "height": height})
+                return np.asarray(shot), (shot.left, shot.top)
+            finally:
+                if self.blank:
+                    self.blank(False)
 
-    @staticmethod
-    def spectacle(desktop, region):
-        # Wayland: X11 zrzuty są czarne; spectacle (KDE) działa, ale trwa ok. 1 s (shortcut: tylko KDE, inne Wayland - grim/portal)
-        import os
-        import subprocess
-        import tempfile
-        import numpy as np
-        from PIL import Image
-        fd, path = tempfile.mkstemp(suffix=".png")
-        os.close(fd)
-        try:
-            subprocess.run(["spectacle", "-b", "-n", "-f", "-o", path], capture_output=True, timeout=10, check=True)
-            full = np.asarray(Image.open(path).convert("RGBA"))
-        finally:
-            os.unlink(path)
-        x, y = region["left"] - desktop["left"], region["top"] - desktop["top"]
-        return np.ascontiguousarray(full[y:y + region["height"], x:x + region["width"], [2, 1, 0, 3]])  # BGRA jak w mss
+        if time.monotonic() >= self.retry_composite:
+            try:
+                if not self.capture:
+                    self.capture = window_capture.Composite(self.game.window)
+                frame = self.capture.grab(width, height)
+                if frame[:, :, :3].any():
+                    return frame, (x, y)
+                raise OSError("XComposite zwrócił czarny obraz.")
+            except OSError as error:
+                if DEBUG:
+                    print(error, flush=True)
+                self.close_capture()
+                self.retry_composite = time.monotonic() + 30
+        frame = window_capture.spectacle(width, height)
+        if self.game.poll() != rect or self.game.window != self.active_window:
+            return None
+        return frame, (x, y)
 
     def run(self):
         try:
-            import time
-            import mss
+            self.active_window = None
             started = False
             last_roi = last_full = None
             last_grab, failures = 0.0, 0
-            with mss.mss() as sct:
+            previous = None
+            with ExitStack() as stack:
+                stack.callback(self.close_capture)
+                sct = None
+                if sys.platform == "win32":
+                    import mss
+                    sct = stack.enter_context(mss.mss())
                 while not self.stopped.is_set():
                     rect = self.game.poll()
                     if DEBUG and rect != getattr(self, "_rect", 0):
                         self._rect = rect
                         print(f"OKNO GRY: {rect} (False = aktywne okno to nie gra, None = nieznane)", flush=True)
-                    if not rect:
+                    if previous != rect or self.active_window != self.game.window:
+                        self.generation += 1
+                        previous = rect
+                        self.active_window = self.game.window
+                        self.close_capture()
+                        self.retry_composite = 0
+                        last_roi = last_full = None
                         if self.showing:
                             self.emit([])
-                        last_roi = last_full = None
+                    if not rect:
                         self.stopped.wait(1)
                         continue
                     if not started:
                         threading.Thread(target=self.ocr_loop, daemon=True).start()
                         started = True
-                    if self.showing and not self.excluded() and time.monotonic() - last_grab < SLOW_INTERVAL:
+                    if sys.platform == "win32" and self.showing and not self.excluded() and time.monotonic() - last_grab < SLOW_INTERVAL:
                         self.stopped.wait(CAPTURE_INTERVAL)
                         continue
                     last_grab = time.monotonic()
                     try:
-                        if self.blank and self.blank(True) is False:
+                        result = self.grab(sct, rect)
+                        if result is None:
+                            self.stopped.wait(CAPTURE_INTERVAL)
                             continue
-                        frame, origin = self.grab(sct, rect)
+                        frame, origin = result
                         failures = 0
-                        if DEBUG and not frame.any():
-                            print("ZRZUT CZARNY", flush=True)
+                    except ValueError:
+                        raise
                     except Exception:
                         failures += 1
-                        if failures >= 5:
+                        if failures >= 3:
                             raise
                         self.stopped.wait(1)
                         continue
-                    finally:
-                        if self.blank:
-                            self.blank(False)
                     h, w = frame.shape[:2]
                     box = (int(w * ROI[0]), int(h * ROI[1]), int(w * ROI[2]), int(h * ROI[3]))
                     roi = self.thumb(frame[box[1]:box[3], box[0]:box[2]])
                     full = self.thumb(frame)
                     roi_changed, full_changed = self.changed(last_roi, roi), self.changed(last_full, full)
                     last_roi, last_full = roi, full
+                    if self.retry_ocr.is_set():
+                        self.retry_ocr.clear()
+                        roi_changed = full_changed = True
                     if roi_changed or full_changed:
                         try:
-                            self.jobs.get_nowait()
+                            pending = self.jobs.get_nowait()
+                            if pending[0] == self.generation:
+                                roi_changed |= pending[-2]
+                                full_changed |= pending[-1]
                         except queue.Empty:
                             pass
-                        self.jobs.put((frame, origin, box, roi_changed, full_changed))
+                        self.jobs.put((self.generation, frame, origin, box, roi_changed, full_changed))
                     self.stopped.wait(CAPTURE_INTERVAL)
         except Exception as error:
             self.stopped.set()
@@ -325,40 +356,53 @@ class Reader(threading.Thread):
         import numpy as np
         result, _ = engine(np.ascontiguousarray(image[:, :, :3]), use_cls=False)
         lines = self.lines(result, ox, oy)
-        self.seen += len(lines)
         if DEBUG:
             print(f"OCR {image.shape[1]}x{image.shape[0]}: {[t for t, _ in lines]}", flush=True)
         return self.matcher.translate(lines, span, details=True)
 
     def ocr_loop(self):
         try:
-            import time
             engine = self.load_engine()
             misses, last_full, full_cost = 0, 0.0, 0.0
+            full_match = False
+            last_generation = None
             while not self.stopped.is_set():
                 try:
-                    frame, (ox, oy), box, roi_changed, full_changed = self.jobs.get(timeout=0.2)
+                    generation, frame, (ox, oy), box, roi_changed, full_changed = self.jobs.get(timeout=0.2)
                 except queue.Empty:
                     continue
-                found, ran, self.seen = [], False, 0
+                if generation != self.generation:
+                    continue
+                if last_generation != generation:
+                    last_generation = generation
+                    full_match, misses, last_full = False, 0, 0.0
+                found, ran = [], False
                 if roi_changed:
                     ran = True
                     found = self.read(engine, frame[box[1]:box[3], box[0]:box[2]], ox + box[0], oy + box[1], (ox + box[0], ox + box[2]))
                 now = time.monotonic()
-                if not found and not self.showing and full_changed and now - last_full >= max(FULL_EVERY, 3 * full_cost):
+                if found:
+                    full_match = False
+                if not found and full_changed and (full_match or (
+                        not self.showing and now - last_full >= max(FULL_EVERY, 3 * full_cost))):
                     ran = True
                     found = self.read(engine, frame, ox, oy, (ox + frame.shape[1] * ROI[0], ox + frame.shape[1] * ROI[2]))
                     last_full = time.monotonic()
                     full_cost = last_full - now
-                if self.stopped.is_set() or not ran:
+                    full_match = bool(found) or self.showing
+                if self.stopped.is_set() or not ran or generation != self.generation:
                     continue
-                if found and self.game.poll():
+                if found:
                     misses = 0
                     self.emit(found)
                 else:
                     misses += 1
-                    if self.showing and (misses >= MISS_LIMIT or not self.seen):
-                        self.emit([])
+                    if self.showing:
+                        if misses >= MISS_LIMIT:
+                            full_match = False
+                            self.emit([])
+                        else:
+                            self.retry_ocr.set()
         except Exception as error:
             self.stopped.set()
             self.on_error(error)
@@ -372,6 +416,7 @@ class Bubbles:
         self.hidden = self.pressed = False
         self.progress = {}
         self.timer = None
+        self.next_letter = 0.0
         self.display = None
         if not self.excluded:
             import ctypes as c
@@ -386,7 +431,7 @@ class Bubbles:
     def left_down(self):
         import ctypes as c
         if sys.platform == "win32":
-            return bool(c.windll.user32.GetAsyncKeyState(1) & 0x8000)
+            return bool(c.windll.user32.GetAsyncKeyState(1) & 0x8001)
         if self.display:
             values = [c.c_ulong() for _ in range(7)]
             self.x.XQueryPointer(self.display, self.root.winfo_id(), *(c.byref(v) for v in values))
@@ -397,17 +442,24 @@ class Bubbles:
         if not self.shown:
             return
         down = self.left_down()
+        now = time.monotonic()
+        advance = now >= self.next_letter
+        if advance:
+            self.next_letter = now + 0.019
+        pending = False
         for (_, canvas), ((text, source, fraction), _, _) in zip(self.pool, self.shown):
             count = self.progress.get(source, 0)
             target = max(1, round(len(text) * fraction))
             if down and not self.pressed:
                 count = len(text)
-            elif count < target:
+            elif advance and count < target:
                 count += max(1, (target - count) // 6)
-            self.progress[source] = count
-            canvas.itemconfigure("translation", text=text[:count])
+            pending |= count < len(text)
+            if count != self.progress.get(source, 0):
+                self.progress[source] = count
+                canvas.itemconfigure("translation", text=text[:count])
         self.pressed = down
-        self.timer = self.root.after(20, self.animate)
+        self.timer = self.root.after(4 if pending else 35, self.animate)
 
 
     def make(self):

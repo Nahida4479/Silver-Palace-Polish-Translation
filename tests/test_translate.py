@@ -120,7 +120,7 @@ class ReviewTest(unittest.TestCase):
 
 class AutoTranslateTest(unittest.TestCase):
     def row(self, key, source):
-        return {"hash": string_hash("c_en", key, 7, source), "namespace": "c_en", "key": key, "source_crc": 7, "source": source}
+        return {"hash": string_hash("c_scenario_test_en", key, 7, source), "namespace": "c_scenario_test_en", "key": key, "source_crc": 7, "source": source}
 
     def test_flow(self):
         rows = [
@@ -142,7 +142,7 @@ class AutoTranslateTest(unittest.TestCase):
         client = FakeClient(fix)
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            (tmp / "ready.json").write_text(json.dumps({"strings": rows + [{"hash": "zz"}]}), encoding="utf-8")
+            (tmp / "ready.json").write_text(json.dumps({"strings": rows + [{"hash": "zz"}, {**self.row("6", "Open Settings"), "namespace": "c_en"}]}), encoding="utf-8")
             (tmp / "pending.json").write_text(json.dumps({"strings": []}), encoding="utf-8")
             (tmp / "pl.csv").write_text(f"hash,namespace,key,source_crc,text\n{rows[4]['hash']},c_en,5,7,Znana linia\n", encoding="utf-8")
             (tmp / "names.txt").write_text("Cinderella\n", encoding="utf-8")
@@ -162,6 +162,7 @@ class AutoTranslateTest(unittest.TestCase):
         self.assertEqual(texts["3"], "Kamfora (substancja o zapachu maści rozgrzewających) dziwnie pachnie.")
         self.assertEqual(texts["5"], "Znana linia")
         self.assertNotIn("4", texts)
+        self.assertNotIn("6", texts)
         self.assertEqual(pending["review"], [rows[3]["hash"]])
         self.assertGreater(sum(usage.values()), 0)
         self.assertEqual(len(client.calls), 1)

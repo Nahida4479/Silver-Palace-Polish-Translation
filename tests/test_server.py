@@ -25,7 +25,7 @@ AUTH = {"Authorization": "Bearer " + "s" * 40}
 
 
 def line(key, source="Hello world"):
-    return {"hash": string_hash("UI", key, 5, source), "namespace": "UI", "key": key, "source_crc": 5, "source": source}
+    return {"hash": string_hash("c_scenario_test_en", key, 5, source), "namespace": "c_scenario_test_en", "key": key, "source_crc": 5, "source": source}
 
 
 class ServerTest(unittest.TestCase):
@@ -55,7 +55,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.client.get("/v1/pending").status_code, 401)
         pending = self.client.get("/v1/pending", headers=AUTH).json()["strings"]
         self.assertIn("Witaj świecie", [p["text"] for p in pending])
-        self.assertNotIn("source", pending[0])
+        self.assertEqual(pending[0]["source"], item["source"])
 
         url = f"{config.RELEASE_PREFIX}v7/{config.PAK_NAME}"
         bad = {"hashes": [item["hash"]], "version": 7, "sha256": "a" * 64, "url": "https://evil.example/x.pak"}
@@ -81,6 +81,15 @@ class ServerTest(unittest.TestCase):
             states = dict(con.execute("SELECT hash, status FROM strings WHERE hash IN (?, ?)", (done["hash"], bad["hash"])).fetchall())
         self.assertEqual(states, {done["hash"]: "released", bad["hash"]: "review"})
         self.assertNotIn(done["hash"], [r["hash"] for r in self.client.get("/v1/ready", headers=AUTH).json()["strings"]])
+
+    def test_full_queue_reports_retry(self):
+        from unittest.mock import patch
+        item = line("Full")
+        with patch.object(server, "MAX_QUEUED", 0):
+            reply = self.submit("7.8.9.1", item).json()
+        self.assertEqual(reply["accepted"], 0)
+        self.assertEqual(reply["retry"], [item["hash"]])
+        self.assertEqual(self.submit("7.8.9.1", item).json()["accepted"], 1)
 
     def test_rejects_wrong_hash(self):
         item = {**line("Bad"), "hash": "0" * 64}

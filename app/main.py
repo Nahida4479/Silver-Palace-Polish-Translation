@@ -17,7 +17,6 @@ APP_TITLE = "Silver Palace Polish Translation"
 CHECK_MS = core.SYNC_EVERY * 1000
 TOAST_MS = 5000
 TOAST_LIMIT = 3
-AUTO_SUBMIT_EVERY = 5 * 60
 DISCLAIMER = (
     "Nieoficjalne, fanowskie tłumaczenie. Napisy są czytane z ekranu, program nie zmienia plików gry. "
     "Na serwer trafiają tylko teksty gry i numer jej wersji."
@@ -36,7 +35,10 @@ def friendly(error):
     if isinstance(error, PermissionError):
         return "Brak uprawnień do zapisu w folderze gry."
     if isinstance(error, subprocess.CalledProcessError):
-        return "Nie udało się odczytać plików gry (pak może być zaszyfrowany)."
+        name = Path(error.cmd[0]).name if isinstance(error.cmd, (list, tuple)) else "program zewnętrzny"
+        if name == "spectacle":
+            return f"Spectacle nie przechwycił okna gry (kod {error.returncode}). Sprawdź dostęp do zrzutów w KDE."
+        return f"Nie powiodło się uruchomienie polecenia {name} (kod {error.returncode})."
     if isinstance(error, (ValueError, FileNotFoundError)) and not getattr(error, "errno", None):
         return str(error)
     if isinstance(error, OSError):
@@ -56,8 +58,7 @@ def game_paks():
         root, app_name = core.find_game()
         if not root:
             return None, None, ""
-        state.update(game_dir=root, app_name=app_name)
-        core.save_state(state)
+        core.update_state(game_dir=root, app_name=app_name)
     return core.paks_dir(root), root, app_name
 
 
@@ -111,17 +112,15 @@ def gui(auto_subtitles=True):
             self.photo = None
             self.reader = None
             self.enabled = auto_subtitles
+            self.paks = None
             self.subtitle_request = 0
             self.subtitle_lock = threading.Lock()
             self.starting = True
-            self.folder_pending = False
             self.found = queue.Queue()
-            self.reported = set()
             self.blank_requests = queue.Queue()
             self.toasts = []
             self.toast_ids = itertools.count()
             self.toast_font = font(11)
-            self.last_auto_submit = 0.0
 
             c = self.canvas = tk.Canvas(self, highlightthickness=0, bd=0, bg=theme.color_at(0, 1))
             c.pack(fill="both", expand=True)
@@ -137,6 +136,14 @@ def gui(auto_subtitles=True):
                 self.button("Wskaż folder gry", self.pick, button_font),
             ]
             self.player_button = self.buttons[2]
+            self.portraits = {}
+            for name in ("Hugin", "Munin"):
+                portrait = theme.portrait(name)
+                if portrait is not None:
+                    self.portraits[name] = ImageTk.PhotoImage(portrait)
+            self.player_icon = c.create_image(0, 0, image=self.portraits.get(self.player_text(), ""),
+                                              tags=c.gettags(self.player_button["shape"]))
+            c.itemconfigure(self.player_button["label"], anchor="w")
             self.bubbles = subtitles.Bubbles(self, family)
             self.note = c.create_text(0, 0, anchor="sw", text=DISCLAIMER, fill="#d9a3ad", font=font(9))
             link_font = font(13, "bold")
@@ -199,7 +206,12 @@ def gui(auto_subtitles=True):
             y = c.bbox(self.status)[3] + 28
             for item in self.buttons:
                 c.coords(item["shape"], *rounded(left, y, right, y + 58, 18))
-                c.coords(item["label"], (left + right) / 2, y + 29)
+                center = (left + right) / 2
+                if item is self.player_button:
+                    c.coords(self.player_icon, center - 47, y + 29)
+                    c.coords(item["label"], center - 12 if c.itemcget(self.player_icon, "image") else center - 40, y + 29)
+                else:
+                    c.coords(item["label"], center, y + 29)
                 y += 70
             c.coords(self.note, left, height - 14)
             c.itemconfigure(self.note, width=right - left)
@@ -257,10 +269,6 @@ def gui(auto_subtitles=True):
             if found is not None:
                 found = found if self.reader else []
                 self.bubbles.show([f for f in found if not f[0][0].startswith(subtitles.MISSING)])
-                new_missing = [text for (text, _, _), _, _ in found if text.startswith(subtitles.MISSING) and text not in self.reported]
-                if new_missing:
-                    self.reported.update(new_missing)
-                    self.auto_submit()
             while not self.blank_requests.empty():
                 hidden, done = self.blank_requests.get()
                 self.bubbles.blank(hidden)
@@ -293,39 +301,44 @@ def gui(auto_subtitles=True):
 
         def startup(self):
             try:
-                paks = self.need_paks()
+                try:
+                    paks = game_paks()[0]
+                except OSError:
+                    paks = None
+                self.paks = paks
                 cached = core.bundle_path().is_file()
                 if cached:
-                    self.after(0, self.ready, paks)
+                    self.after(0, self.ready)
                 if config.SERVER_URL:
                     if not cached and self.enabled:
                         self.set_status("Pobieram tłumaczenie do napisów…")
                     changed = core.sync(self.log)
                     if changed and cached:
-                        self.after(0, self.prepare_subtitles, paks)
+                        self.after(0, self.prepare_subtitles)
                 if not cached:
-                    self.after(0, self.ready, paks)
+                    self.after(0, self.ready)
             except Exception:
                 self.after(0, self.startup_failed)
                 raise
-            if config.SERVER_URL and gamepak.repak_path():
+            if paks and config.SERVER_URL and gamepak.repak_path():
+                self.send_new(paks)
+
+        def send_new(self, paks):
+            try:
                 core.submit_missing(paks, self.log, quiet=True)
+            except core.SourceUnavailable:
+                self.log("Nie udało się odczytać PAK. Pomijam wysyłanie nowych dialogów. Napisy korzystają z indeksu OCR.")
 
         def startup_failed(self):
             if self.starting:
-                self.folder_pending = self.enabled
                 self.starting = self.enabled = False
-                self.set_status("Sprawdź folder gry i dostępność tłumaczenia.")
+                self.set_status("Sprawdź dostępność paczki tłumaczeń.")
 
-        def ready(self, paks):
+        def ready(self):
             self.starting = False
-            if self.folder_pending:
-                self.enabled = True
-                self.folder_pending = False
-            self.prepare_subtitles(paks)
+            self.prepare_subtitles()
 
         def toggle_subtitles(self):
-            self.folder_pending = False
             self.enabled = not self.enabled
             self.subtitle_request += 1
             if not self.enabled:
@@ -339,7 +352,7 @@ def gui(auto_subtitles=True):
             else:
                 self.prepare_subtitles()
 
-        def prepare_subtitles(self, paks=None):
+        def prepare_subtitles(self):
             if not self.enabled:
                 return
             self.subtitle_request += 1
@@ -352,7 +365,7 @@ def gui(auto_subtitles=True):
                     if request != self.subtitle_request:
                         return
                     try:
-                        matcher = subtitles.Matcher(core.subtitle_pairs(paks or self.need_paks()), core.female_player())
+                        matcher = subtitles.Matcher(core.subtitle_pairs(), core.female_player())
                         if not matcher.translated:
                             raise ValueError("Brak przetłumaczonych tekstów fabuły dla tej wersji gry.")
                     except Exception as error:
@@ -372,10 +385,14 @@ def gui(auto_subtitles=True):
                 return self.log(friendly(error))
             if self.reader:
                 self.reader.matcher = matcher
+                self.reader.game.game_dir = self.paks.parent.parent if self.paks else None
+                self.reader.retry_ocr.set()
             else:
                 reader = subtitles.Reader(matcher, lambda result: self.found.put((reader, result)),
                                           lambda exc: self.after(0, self.subtitles_failed, reader, exc),
                                           self.blank, lambda: self.bubbles.excluded)
+                if self.paks:
+                    reader.game.game_dir = self.paks.parent.parent
                 self.reader = reader
                 reader.start()
             self.set_status(f"Napisy włączone ({matcher.translated} przetłumaczonych kwestii).")
@@ -397,38 +414,29 @@ def gui(auto_subtitles=True):
             self.log(f"Napisy zatrzymane: {friendly(error)}")
 
         def player_text(self):
-            return "Postać: kobieta" if core.female_player() else "Postać: mężczyzna"
+            return "Munin" if core.female_player() else "Hugin"
 
         def toggle_player(self):
+            if self.enabled:
+                return self.log("Wyłącz napisy, aby zmienić postać. Ponowne włączenie odświeży tłumaczenia.")
             core.set_female_player(not core.female_player())
-            self.canvas.itemconfigure(self.player_button["label"], text=self.player_text())
-            self.log("Grasz kobiecą postacią." if core.female_player() else "Grasz męską postacią.")
-            if self.reader:
-                self.run(self.reload_subtitles)
-
-        def reload_subtitles(self):
-            reader = self.reader
-            if reader:
-                reader.matcher = subtitles.Matcher(core.subtitle_pairs(self.need_paks()), core.female_player())
+            name = self.player_text()
+            self.canvas.itemconfigure(self.player_button["label"], text=name)
+            self.canvas.itemconfigure(self.player_icon, image=self.portraits.get(name, ""))
+            self.arrange()
+            self.set_status(f"Wybrano {name}. Włącz napisy, aby wczytać tłumaczenia tej postaci.")
 
         def do_submit(self):
             core.submit_missing(self.need_paks(), self.log)
 
-        def auto_submit(self):
-            if not config.SERVER_URL or time.time() - self.last_auto_submit < AUTO_SUBMIT_EVERY or not gamepak.repak_path():
-                return
-            self.last_auto_submit = time.time()
-            self.run(lambda: core.submit_missing(self.need_paks(), self.log, quiet=True), quiet=True)
-
         def periodic(self):
-            paks = self.need_paks()
-            if (core.poll(self.log) or core.due_sync()) and core.sync(self.log, quiet=True) and self.reader:
-                reader = self.reader
-                if reader:
-                    reader.matcher = subtitles.Matcher(core.subtitle_pairs(paks), core.female_player())
+            if (core.poll(self.log) or core.due_sync()) and core.sync(self.log, quiet=True):
+                if self.reader:
+                    self.after(0, self.prepare_subtitles)
             state = core.load_state()
-            if gamepak.repak_path() and (state.get("unsent") or core.game_build(paks) != state.get("game_build")):
-                core.submit_missing(paks, self.log, quiet=True)
+            paks = self.paks
+            if paks and gamepak.repak_path() and (state.get("unsent") or core.game_build(paks) != state.get("game_build")):
+                self.send_new(paks)
 
         def tick(self):
             if not self.lock.locked():
@@ -441,9 +449,7 @@ def gui(auto_subtitles=True):
                 return
             if not core.paks_dir(folder):
                 return self.log("W tym folderze nie ma Content/Paks z plikami .pak.")
-            state = core.load_state()
-            state.update(game_dir=folder, app_name=state.get("app_name", ""))
-            core.save_state(state)
+            core.update_state(game_dir=folder)
             self.log(f"Wybrano folder gry: {short_path(folder)}")
             self.run(self.startup)
 

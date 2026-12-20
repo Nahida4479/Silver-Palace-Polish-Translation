@@ -75,7 +75,7 @@ def valid_table(name, table):
     return isinstance(name, str) and re.fullmatch(r"c_[a-z0-9_]{1,80}", name) and isinstance(table, dict)
 
 
-def load_bundle(data, female=False):
+def load_bundle(data, female=False, ocr_index=None):
     bundle = json.loads(data)
     tables = bundle.get("tables") if isinstance(bundle, dict) else None
     if not isinstance(tables, dict):
@@ -87,6 +87,14 @@ def load_bundle(data, female=False):
             if not (id_.isdigit() and isinstance(entry, list) and len(entry) == 2
                     and isinstance(entry[0], int) and isinstance(entry[1], str) and len(entry[1]) <= config.MAX_SOURCE_CHARS * 2):
                 raise ValueError("Niepoprawna paczka tłumaczenia")
+    ocr = bundle.get("ocr", {})
+    if not isinstance(ocr, dict):
+        raise ValueError("Niepoprawny indeks OCR")
+    for ident, record in ocr.items():
+        if not (re.fullmatch(r"c_[a-z0-9_]{1,80}:[0-9]+", ident) and isinstance(record, list)
+                and len(record) in (2, 3) and isinstance(record[0], int)
+                and all(isinstance(t, str) and 0 < len(t) <= config.MAX_SOURCE_CHARS * 2 for t in record[1:])):
+            raise ValueError("Niepoprawny wpis OCR")
     variant = bundle.get("female", {})
     if not isinstance(variant, dict):
         raise ValueError("Niepoprawna paczka tłumaczenia")
@@ -96,6 +104,8 @@ def load_bundle(data, female=False):
         for id_, text in table.items():
             if not (id_ in tables[name] and isinstance(text, str) and 0 < len(text) <= config.MAX_SOURCE_CHARS * 2):
                 raise ValueError("Niepoprawna paczka tłumaczenia")
+    if ocr_index is not None:
+        ocr_index.update(ocr)
     if not female:
         return tables
     return {name: {id_: [entry[0], variant.get(name, {}).get(id_, entry[1])] for id_, entry in table.items()} for name, table in tables.items()}

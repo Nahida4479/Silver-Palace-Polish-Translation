@@ -58,3 +58,45 @@ def background(width, height):
 def rounded(x1, y1, x2, y2, r):
     return [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
             x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+
+
+def portrait(name):
+    """Render a circular avatar for the character selector, leaving the source intact."""
+    from PIL import ImageDraw
+
+    def source(stem):
+        for suffix in (".png", ".webp"):
+            path = asset(stem + suffix)
+            if path.is_file():
+                return path
+        return None
+
+    path = source(name.lower())
+    if not path:
+        return None
+    if name == "Munin":
+        hugin = source("hugin")
+        if hugin and hugin.read_bytes() == path.read_bytes():
+            return None
+
+    # Face centre and crop width relative to the original character artwork.
+    cx, cy, scale = {
+        "Hugin": (0.434, 0.374, 0.338),
+        "Munin": (0.49, 0.373, 0.49),
+    }[name]
+    with Image.open(path) as image:
+        side = min(image.size) * scale
+        x = image.width * cx - side / 2
+        y = image.height * cy - side / 2
+        face = image.convert("RGBA").crop((x, y, x + side, y + side))
+
+    # Supersample the outline so the circle remains smooth on the 58 px button.
+    size = 208
+    bounds = (0, 0, size - 1, size - 1)
+    avatar = Image.new("RGBA", (size, size), TOAST_BG)
+    avatar.alpha_composite(face.resize(avatar.size, Image.Resampling.LANCZOS))
+    ImageDraw.Draw(avatar).ellipse(bounds, outline=ACCENT, width=5)
+    mask = Image.new("L", avatar.size)
+    ImageDraw.Draw(mask).ellipse(bounds, fill=255)
+    avatar.putalpha(mask)
+    return avatar.resize((52, 52), Image.Resampling.LANCZOS)
