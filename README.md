@@ -33,17 +33,15 @@ OCR sprawdza tytuł i proces aktywnego okna. Najpierw czyta dolną część obra
 
 ## Steam + Proton (Linux)
 
-W terminalu sesji graficznej uruchom poniższe polecenie bez `sudo`. Potrzebujesz Bash, curl, Pythona 3, sha256sum, xdotool, libXfixes, libxcb z modułem Composite (libxcb-composite.so.0) i systemd z obsługą `graphical-session.target`.
+W terminalu uruchom poniższe polecenie bez `sudo`. Potrzebujesz Bash, curl, Pythona 3, sha256sum, xdotool, libXfixes, libxcb z modułem Composite (libxcb-composite.so.0) i systemd z obsługą `graphical-session.target`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Nahida4479/Silver-Palace-Polish-Translation/main/scripts/install-linux.sh | bash
 ```
 
-Instalator sprawdza sumę SHA-256, zapisuje aplikację w `~/.local/bin`, uruchamia ją i włącza autostart przy logowaniu do sesji graficznej. Ponowne wykonanie polecenia aktualizuje aplikację i uruchamia ją ponownie.
+Instalator sprawdza sumę SHA-256, zapisuje aplikację w `~/.local/bin`, uruchamia ją i włącza autostart. Ponowne wykonanie polecenia aktualizuje aplikację i uruchamia ją ponownie.
 
-Aplikacja szuka gry w bibliotekach Steama. Jeśli jej nie znajdzie, kliknij **Wskaż folder gry**. Napisy włączają się automatycznie także przy ręcznym uruchomieniu aplikacji. OCR czeka na aktywne okno gry w X11 lub XWayland. Napisy możesz też włączyć ręcznie przyciskiem **Włącz napisy**. Zielony przycisk **Wyłącz napisy** zatrzymuje tłumaczenie.
-
-Aplikacja pobiera obraz okna gry przez XComposite, dzięki czemu napisy mogą pozostać widoczne podczas odczytu. Jeśli XComposite jest niedostępny lub zwraca czarny obraz, aplikacja próbuje użyć **Spectacle** z KDE do przechwycenia aktywnego okna. W tym trybie odczyt może być wolniejszy. Natywne okna Waylanda nie są wykrywane przez xdotool.
+Aplikacja szuka gry w bibliotekach Steama. Jeśli jej nie znajdzie, kliknij **Wskaż folder gry**. Napisy włączają się automatycznie także przy ręcznym uruchomieniu aplikacji. OCR czeka na aktywne okno gry w X11 lub XWayland. Napisy możesz też włączyć ręcznie przyciskiem **Włącz napisy**.
 
 Aby zatrzymać aplikację i wyłączyć autostart, wykonaj `systemctl --user disable --now silver-palace-pl.service`.
 
