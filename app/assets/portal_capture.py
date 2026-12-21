@@ -62,26 +62,42 @@ def node_source(node):
     return f"pipewiresrc path={int(node)}" if node.isdigit() else f"pipewiresrc target-object={node}"
 
 
-def stream(source, width, height, left, top, shared, commands, rate=6, repeat=False):
+def on_demand(source, width, height, left, top, shared, commands):
+    """gamescope draws an extra frame for the stream at every refresh while the stream runs.
+    Run it only for each requested frame. If it does not resume, fall back to a running stream."""
     pipeline = Gst.parse_launch(
-        f"{source} ! videorate drop-only=true max-rate={rate} ! videoscale ! "
+        f"{source} ! videorate drop-only=true max-rate=15 ! videoscale ! "
         f"video/x-raw,width={width},height={height},pixel-aspect-ratio=1/1 ! "
         f"videocrop left={left} top={top} ! videoconvert ! video/x-raw,format=BGRx ! "
         "appsink name=frames drop=true max-buffers=1 sync=false enable-last-sample=false")
     frames = pipeline.get_by_name("frames")
-    held = False
+    held, misses, running = False, 0, False
+    served = fresh = 0
     try:
         pipeline.set_state(Gst.State.PLAYING)
         for command in commands:
             if command == "pause\n":
                 pipeline.set_state(Gst.State.PAUSED)
                 continue
+            if not running:
+                while frames.try_pull_sample(0):
+                    pass
             pipeline.set_state(Gst.State.PLAYING)
-            sample = frames.try_pull_sample(Gst.SECOND // (20 if held else 2))
+            wait = Gst.SECOND // 20 if running and held else Gst.SECOND // 4 if held else Gst.SECOND
+            sample = frames.try_pull_sample(wait)
+            if not running:
+                misses = 0 if sample is not None else misses + 1
+                running = misses >= 3
+                if running:
+                    pipeline.set_state(Gst.State.NULL)
+                    pipeline.set_state(Gst.State.PLAYING)
+                else:
+                    pipeline.set_state(Gst.State.PAUSED)
             if sample is None:
                 if frames.is_eos() or pipeline.get_bus().pop_filtered(Gst.MessageType.ERROR):
                     raise RuntimeError("Zakończono strumień PipeWire.")
                 print("ok" if held else "wait", flush=True)
+                served += held
                 continue
             buf = sample.get_buffer()
             ok, data = buf.map(Gst.MapFlags.READ)
@@ -91,7 +107,46 @@ def stream(source, width, height, left, top, shared, commands, rate=6, repeat=Fa
                 if data.size != len(shared):
                     raise RuntimeError("Niezgodny rozmiar klatki PipeWire.")
                 shared[:] = data.data
-                held = repeat
+                held = True
+            finally:
+                buf.unmap(data)
+            served, fresh = served + 1, fresh + 1
+            print("ok", flush=True)
+    finally:
+        pipeline.set_state(Gst.State.NULL)
+        if os.environ.get("SPOLSZCZENIE_DEBUG"):
+            print(f"PipeWire: {fresh} nowych z {served} klatek, strumień "
+                  f"{'cały czas włączony' if running else 'włączany na każdą klatkę'}", file=sys.stderr, flush=True)
+
+
+def stream(source, width, height, left, top, shared, commands, rate=6):
+    pipeline = Gst.parse_launch(
+        f"{source} ! videorate drop-only=true max-rate={rate} ! videoscale ! "
+        f"video/x-raw,width={width},height={height},pixel-aspect-ratio=1/1 ! "
+        f"videocrop left={left} top={top} ! videoconvert ! video/x-raw,format=BGRx ! "
+        "appsink name=frames drop=true max-buffers=1 sync=false enable-last-sample=false")
+    frames = pipeline.get_by_name("frames")
+    try:
+        pipeline.set_state(Gst.State.PLAYING)
+        for command in commands:
+            if command == "pause\n":
+                pipeline.set_state(Gst.State.PAUSED)
+                continue
+            pipeline.set_state(Gst.State.PLAYING)
+            sample = frames.try_pull_sample(Gst.SECOND // 2)
+            if sample is None:
+                if frames.is_eos() or pipeline.get_bus().pop_filtered(Gst.MessageType.ERROR):
+                    raise RuntimeError("Zakończono strumień PipeWire.")
+                print("wait", flush=True)
+                continue
+            buf = sample.get_buffer()
+            ok, data = buf.map(Gst.MapFlags.READ)
+            if not ok:
+                raise RuntimeError("Nie udało się odczytać klatki PipeWire.")
+            try:
+                if data.size != len(shared):
+                    raise RuntimeError("Niezgodny rozmiar klatki PipeWire.")
+                shared[:] = data.data
             finally:
                 buf.unmap(data)
             print("ok", flush=True)
@@ -103,12 +158,11 @@ if __name__ == "__main__":
     try:
         Gst.init(None)
         fd, width, height, left, top = map(int, sys.argv[1:6])
-        if len(sys.argv) > 6:
-            source, options = node_source(sys.argv[6]), {"rate": 15, "repeat": True}
-        else:
-            source, options = open_window(Gio.bus_get_sync(Gio.BusType.SESSION)), {}
         with mmap.mmap(fd, 0) as shared:
-            stream(source, width, height, left, top, shared, sys.stdin, **options)
+            if len(sys.argv) > 6:
+                on_demand(node_source(sys.argv[6]), width, height, left, top, shared, sys.stdin)
+            else:
+                stream(open_window(Gio.bus_get_sync(Gio.BusType.SESSION)), width, height, left, top, shared, sys.stdin)
     except Exception as exc:
         print("error " + str(exc).splitlines()[0][:240], flush=True)
         sys.exit(1)

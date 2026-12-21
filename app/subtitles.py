@@ -339,6 +339,7 @@ class Reader(threading.Thread):
         self.capture = None
         self.portal = None
         self.black_since = None
+        self.cost = [0, 0, 0.0, 0.0]
         self.composite_worked = False
         self.capture_failures = 0
         self.generation = 0
@@ -621,6 +622,15 @@ class Reader(threading.Thread):
                             continue
                         image, offset = result
                         failures = 0
+                        self.cost[0] += 1
+                        if DEBUG and self.cost[3] == 0:
+                            self.cost[3] = time.monotonic()
+                        elif DEBUG and time.monotonic() - self.cost[3] >= 10:
+                            grabs, runs, spent, since = self.cost
+                            took = time.monotonic() - since
+                            print(f"KOSZT: {grabs / took:.1f} klatek/s, OCR {runs / took:.1f}/s, "
+                                  f"średnio {1000 * spent / max(runs, 1):.0f} ms na OCR", flush=True)
+                            self.cost = [0, 0, 0.0, time.monotonic()]
                     except ValueError:
                         raise
                     except Exception:
@@ -1097,7 +1107,11 @@ class Reader(threading.Thread):
                                               and self.same_text(image, reference)))):
                     continue
                 last_check = started
+                ocr_started = time.perf_counter() if DEBUG else 0
                 found = self.read_frame(engine, image, ox, oy, generation)
+                if DEBUG:
+                    self.cost[1] += 1
+                    self.cost[2] += time.perf_counter() - ocr_started
                 if self.stopped.is_set() or generation != self.generation:
                     continue
                 if epoch != self.epoch:

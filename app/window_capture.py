@@ -83,6 +83,10 @@ class Portal:
                 stderr=None if os.environ.get("SPOLSZCZENIE_DEBUG") else subprocess.DEVNULL, text=True, bufsize=1)
         finally:
             os.close(fd)
+        try:
+            os.setpriority(os.PRIO_PROCESS, self.process.pid, 10)
+        except OSError:
+            pass
 
     def grab(self, stopped):
         import numpy as np
