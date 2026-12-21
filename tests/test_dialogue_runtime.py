@@ -25,6 +25,36 @@ class DialogueRuntimeTest(unittest.TestCase):
             self.assertEqual(game.linux(), (12, 20, 640, 480))
             check.assert_called_with(42, None)
 
+    def test_gamescope_window_counts_when_it_runs_the_game(self):
+        output = "gamescope\n77\nWINDOW=5\nX=0\nY=0\nWIDTH=1920\nHEIGHT=1080"
+        with patch("subprocess.run", return_value=Mock(returncode=0, stdout=output)), \
+                patch.object(game_process, "is_gamescope", return_value=True), \
+                patch.object(game_process, "runs_game_under", side_effect=[False, True]) as tree:
+            game = subtitles.GameWindow()
+            self.assertFalse(game.linux())
+            self.assertFalse(game.linux())
+            game.scope = None
+            self.assertEqual(game.linux(), (0, 0, 1920, 1080))
+            self.assertEqual(game.window, 5)
+            tree.assert_called_with(77, None)
+        with patch("subprocess.run", return_value=Mock(returncode=0, stdout=output.replace("gamescope", "Firefox"))), \
+                patch.object(game_process, "is_gamescope", return_value=False):
+            self.assertFalse(subtitles.GameWindow().linux())
+
+    def test_process_tree_finds_game_below_gamescope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            for pid, parent in ((10, 1), (11, 10), (12, 11), (20, 1)):
+                (proc / str(pid)).mkdir()
+                (proc / str(pid) / "stat").write_text(f"{pid} (x y) S {parent} 0 0")
+            images = {11: "/usr/bin/python3", 12: r"Z:\Games\SilverPalace\Binaries\Win64\SilverPalace-Win64-Shipping.exe",
+                      20: "/usr/bin/bash"}
+            real = Path
+            with patch.object(game_process, "Path", side_effect=lambda p, *a: real(tmp) if p == "/proc" else real(p, *a)), \
+                    patch.object(game_process, "linux_image", side_effect=lambda pid: images[pid]):
+                self.assertTrue(game_process.runs_game_under(10))
+                self.assertFalse(game_process.runs_game_under(20))
+
     def test_short_and_partial_lines(self):
         matcher = subtitles.Matcher([("Seriously?", "Serio?"), ("Go home now!", "Wracaj do domu!"),
                                      ("Run outside.", "Biegnij na zewnątrz."), ("…", "…")])

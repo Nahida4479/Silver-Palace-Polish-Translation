@@ -55,3 +55,36 @@ def owns_game(pid, game_dir=None):
         return matches(image, game_dir)
     except OSError:
         return False
+
+
+def is_gamescope(pid):
+    try:
+        return Path(os.readlink(f"/proc/{pid}/exe")).name.startswith("gamescope")
+    except OSError:
+        return False
+
+
+def runs_game_under(root, game_dir=None):
+    """gamescope shows the game in its own window. Look for the game among its children."""
+    children = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            parent = int((entry / "stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        children.setdefault(parent, []).append(int(entry.name))
+    stack, seen = [root], {root}
+    while stack:
+        for child in children.get(stack.pop(), ()):
+            if child in seen:
+                continue
+            seen.add(child)
+            try:
+                if matches(linux_image(child), game_dir):
+                    return True
+            except OSError:
+                pass
+            stack.append(child)
+    return False

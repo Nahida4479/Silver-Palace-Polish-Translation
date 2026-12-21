@@ -205,6 +205,7 @@ class GameWindow:
     def __init__(self):
         self.window = None
         self.game_dir = None
+        self.scope = None
 
     @staticmethod
     def is_game(title):
@@ -249,17 +250,29 @@ class GameWindow:
         if out.returncode != 0:
             return False
         lines = out.stdout.splitlines()
-        if len(lines) < 2 or not self.is_game(lines[0]):
+        if len(lines) < 2:
             return False
         geo = dict(line.split("=", 1) for line in lines[1:] if "=" in line)
         try:
-            if not game_process.owns_game(int(lines[1]), self.game_dir):
+            if self.is_game(lines[0]):
+                if not game_process.owns_game(int(lines[1]), self.game_dir):
+                    return False
+            elif not self.gamescope(int(lines[1])):
                 return False
             self.window = int(geo["WINDOW"], 0)
             x, y, w, h = (int(geo[k]) for k in ("X", "Y", "WIDTH", "HEIGHT"))
         except (KeyError, ValueError):
             return None
         return (x, y, w, h) if w > 64 and h > 64 else False
+
+    def gamescope(self, pid):
+        """The game started with gamescope appears as a gamescope window."""
+        now = time.monotonic()
+        if self.scope and self.scope[0] == pid and now - self.scope[1] < 3:
+            return self.scope[2]
+        found = game_process.is_gamescope(pid) and game_process.runs_game_under(pid, self.game_dir)
+        self.scope = (pid, now, found)
+        return found
 
 
 class Reader(threading.Thread):
