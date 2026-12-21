@@ -38,12 +38,11 @@ class DisplayTest(unittest.TestCase):
         win.geometry.assert_called_with("720x88+240+478")
 
     @patch("app.bubble_style.paint")
-    def test_typewriter_uses_one_geometry_until_dialogue_changes(self, paint):
+    def test_growing_line_shows_full_text_in_one_geometry(self, paint):
         with patch("sys.platform", "win32"):
             bubbles = subtitles.Bubbles(Mock(), "Sans")
         win, canvas = Mock(), Mock()
         bubbles.make = Mock(return_value=(win, canvas))
-        bubbles.left_down = Mock(return_value=False)
         canvas.bbox.return_value = (20, 14, 235, 44)
         viewport = (240, 450, 960, 600)
         text = "Poczekaj chwilę, proszę."
@@ -54,10 +53,8 @@ class DisplayTest(unittest.TestCase):
         self.assertEqual([c.args[0] for c in win.geometry.call_args_list],
                          ["404x49+398+488", "406x68+398+488"])
         self.assertEqual(canvas.coords.call_args.args[1:], (9, 14))
-        canvas.itemconfigure.assert_called_with("translation", text="Poczekaj")
-        with patch("app.subtitles.time.monotonic", return_value=bubbles.reveals["waitamomentplease"][0]+2):
-            bubbles.animate()
-        canvas.itemconfigure.assert_called_with("translation", text=text)
+        self.assertEqual(canvas.create_text.call_args.kwargs["text"], text)
+        canvas.itemconfigure.assert_not_called()
         bubbles.show([(("Tak!", "yes", 1), (*viewport, 570, 490, 630, 510), 20)])
         self.assertEqual(win.geometry.call_count, 3)
         bubbles.hide()
@@ -69,7 +66,6 @@ class DisplayTest(unittest.TestCase):
             bubbles = subtitles.Bubbles(Mock(), "Sans")
         win, canvas = Mock(), Mock()
         bubbles.make = Mock(return_value=(win, canvas))
-        bubbles.left_down = Mock(return_value=False)
         bubbles.draw = Mock()
         for edge, top, end, fraction in [(480, 519, 570, .13), (493, 520, 800, .55),
                                           (96, 512, 980, .78), (487, 516, 1220, 1)]:
@@ -78,36 +74,23 @@ class DisplayTest(unittest.TestCase):
         bubbles.draw.assert_called_once()
         self.assertEqual(bubbles.shown[0][1][0],480)
 
-    @patch("app.subtitles.time.monotonic")
-    def test_quick_dialogue_carries_once_not_a_choice_or_history(self, clock):
+    def test_quick_dialogue_shows_only_the_current_line(self):
         with patch("sys.platform", "win32"):
             bubbles = subtitles.Bubbles(Mock(), "Sans")
         win, canvas = Mock(), Mock()
         bubbles.make = Mock(return_value=(win, canvas))
-        bubbles.left_down = Mock(return_value=False)
         bubbles.draw = Mock()
-
-        def show(t, text, source):
-            clock.return_value = t
-            bubbles.show([((text, source, 1), (10, 30, 600, 240, 150, 100, 440, 130), 20)])
-
-        show(0, "Zgadza się.", "thatsright")
-        show(.2, "Zgadza się.", "thatsright")
-        show(.4, "Musimy iść.", "wemustgo")
-        canvas.itemconfigure.assert_called_with("translation", text="Zgadza się.\nMusimy")
-        clock.return_value = .6
-        bubbles.animate()
-        canvas.itemconfigure.assert_called_with("translation", text="Zgadza się.\nMusimy iść.")
-        show(.8, "Szybko!", "hurry")
-        canvas.itemconfigure.assert_called_with("translation", text="Musimy iść.\nSzybko!")
-        show(5, "Fabryka.", "afactory")
-        canvas.itemconfigure.assert_called_with("translation", text="Fabryka.")
+        box = (10, 30, 600, 240, 150, 100, 440, 130)
+        for text, source in (("Zgadza się.", "thatsright"), ("Musimy iść.", "wemustgo"),
+                             ("Szybko!", "hurry")):
+            bubbles.show([((text, source, 1), box, 20)])
+            self.assertEqual(bubbles.draw.call_args.args[2], text)
+        bubbles.show([])
+        win.withdraw.assert_called_once()
+        self.assertEqual(bubbles.shown, [])
         bubbles.choices = (("Fabryka.", 550, 150, 140, 16),)
-        show(5.5, "Kto ukradł srebro?", "whostolethesilver")
-        canvas.itemconfigure.assert_called_with("translation", text="Kto")
-        bubbles.hide()
-        show(5.8, "Nie.", "no")
-        canvas.itemconfigure.assert_called_with("translation", text="Nie.")
+        bubbles.show([(("Fabryka.", "afactory", 1), box, 20)])
+        self.assertEqual(bubbles.shown, [])
 
     @patch("app.bubble_style.paint")
     def test_growing_ocr_matches_do_not_move_window(self, paint):
@@ -115,7 +98,6 @@ class DisplayTest(unittest.TestCase):
             bubbles = subtitles.Bubbles(Mock(), "Sans")
         win, canvas = Mock(), Mock()
         bubbles.make = Mock(return_value=(win, canvas))
-        bubbles.left_down = Mock(return_value=False)
         for i, src in enumerate(("master", "masterdetective", "masterdetectivewhat", "masterdetectivewhatdoes")):
             canvas.bbox.return_value = (20, 14, 150 + 85*i, 45)
             left = 400 + i*30
@@ -123,7 +105,6 @@ class DisplayTest(unittest.TestCase):
             bubbles.show([(("Tak " + src, src, 1), box, 20)])
         self.assertEqual(win.geometry.call_count,4)
         self.assertEqual({call.args[0].split("+",1)[1] for call in win.geometry.call_args_list}, {"400+537"})
-        self.assertEqual(bubbles.previous_line, "")
 
     @patch("app.bubble_style.paint")
     def test_new_partial_dialogue_uses_its_own_speaker_boundary(self, paint):
@@ -131,7 +112,6 @@ class DisplayTest(unittest.TestCase):
             bubbles = subtitles.Bubbles(Mock(), "Sans")
         win, canvas = Mock(), Mock()
         bubbles.make = Mock(return_value=(win, canvas))
-        bubbles.left_down = Mock(return_value=False)
         canvas.bbox.return_value = (10, 5, 490, 38)
         for left, text, src in ((333, "Poprzednia kwestia", "previousline"),
                                 (301, "W fabryce utworzono przychodnię.", "thefactory")):
@@ -139,47 +119,12 @@ class DisplayTest(unittest.TestCase):
             bubbles.show([((text, src, .5), box, 20)])
             self.assertEqual(bubbles.last_bounds[0], left)
 
-    @patch("app.subtitles.time.monotonic")
-    def test_brief_line_stays_readable_until_click(self, clock):
-        with patch("sys.platform", "win32"):
-            bubbles = subtitles.Bubbles(Mock(), "Sans")
-        win, canvas = Mock(), Mock()
-        bubbles.make = Mock(return_value=(win, canvas))
-        bubbles.left_down = Mock(return_value=False)
-        bubbles.draw = Mock()
-        box = (10, 30, 600, 240, 150, 100, 440, 130)
-        text = "Ma nadzieję, że pociąg mu pomoże."
-        clock.return_value = 0
-        bubbles.show([((text, "hehopes", 1), box, 20)])
-        clock.return_value = .5
-        bubbles.show([], True)
-        self.assertTrue(bubbles.shown)
-        canvas.itemconfigure.assert_called_with("translation", text=text)
-        bubbles.root.after.assert_called_with(round((bubbles.reading_deadline()-.5)*1000), bubbles.expire)
-        cancelled = bubbles.root.after_cancel.call_count
-        bubbles.show([], True)
-        self.assertEqual(bubbles.root.after_cancel.call_count, cancelled)
-        bubbles.left_down.return_value = True
-        self.assertTrue(bubbles.poll_click())
-        self.assertEqual(bubbles.shown, [])
-        bubbles.root.after_cancel.assert_called()
-        self.assertFalse(bubbles.poll_click())
-        bubbles.show([((text, "hehopes", 1), box, 20)])
-        self.assertEqual(bubbles.shown, [])
-        clock.return_value = 1
-        bubbles.show([((text, "hehopes", 1), box, 20)])
-        canvas.itemconfigure.assert_called_with("translation", text=text)
-        clock.return_value = 20
-        bubbles.show([], True)
-        self.assertEqual(bubbles.shown, [])
-
     @patch("app.bubble_style.paint")
     def test_partial_speech_reserves_only_its_length_and_wraps(self, paint):
         with patch("sys.platform", "win32"):
             bubbles = subtitles.Bubbles(Mock(), "Sans")
         win, canvas = Mock(), Mock()
         bubbles.make = Mock(return_value=(win, canvas))
-        bubbles.left_down = Mock(return_value=False)
         canvas.bbox.return_value = (9, 5, 300, 30)
         box = (420, 600, 1650, 760, 420, 640, 520, 665)
         bubbles.show([(("(Ma nadzieję, że pociąg pomoże…)", "hehopes", .25), box, 20)])
@@ -188,35 +133,16 @@ class DisplayTest(unittest.TestCase):
         bubbles.show([(("(Ma nadzieję, że pociąg pomoże…)", "hehopes", 1), (*box[:6], 900, 665), 20)])
         self.assertEqual(win.geometry.call_args.args[0], "484x35+420+635")
 
-    def test_gold_name_followed_by_white_speech_is_not_only_a_label(self):
-        import numpy as np
-        image = np.zeros((40, 400, 3), np.uint8)
-        image[10:30, 20:150:3] = (40, 180, 220)
-        self.assertTrue(subtitles.Reader.gold_label(image, (10, 5, 160, 35), 0, 0, 400, 40))
-        image[12:28, 162:190:2] = (240, 240, 240)
-        self.assertFalse(subtitles.Reader.gold_label(image, (10, 5, 195, 35), 0, 0, 400, 40))
-
     def test_no_long_paragraph_above_new_question(self):
         with patch("sys.platform","win32"):
             bubbles = subtitles.Bubbles(Mock(),"Sans")
         bubbles.make = Mock(return_value=(Mock(),Mock()))
         bubbles.draw = Mock()
-        bubbles.left_down = Mock(return_value=False)
         box = (0,0,1000,220,100,80,900,165)
-        with patch("app.subtitles.time.monotonic",return_value=0):
-            bubbles.show([(("Jednak w firmie obowiązuje surowy zakaz wynoszenia Silverium z fabryki.",
-                            "howeverthecompany",1),box,22)])
-        with patch("app.subtitles.time.monotonic",return_value=1):
-            bubbles.show([(("Jak więc wydobyły Silverium?", "sohow",1),box,22)])
-        self.assertEqual(bubbles.previous_line,"")
+        bubbles.show([(("Jednak w firmie obowiązuje surowy zakaz wynoszenia Silverium z fabryki.",
+                        "howeverthecompany",1),box,22)])
+        bubbles.show([(("Jak więc wydobyły Silverium?", "sohow",1),box,22)])
         self.assertEqual(bubbles.draw.call_args.args[2],"Jak więc wydobyły Silverium?")
-
-    def test_word_schedule_accelerates_and_caps_duration(self):
-        schedule = subtitles.Bubbles.word_schedule
-        self.assertLess(schedule("Bardzo długa odpowiedź.", "yes")[1],
-                        schedule("Bardzo długa odpowiedź.", "a very long answer indeed")[1])
-        ends, delay = schedule("słowo " * 60, "word" * 60)
-        self.assertLessEqual((len(ends)-1)*delay, 1.651)
 
     @patch("app.bubble_style.paint")
     def test_two_silverium_options_are_independent_of_question(self, paint):
@@ -226,7 +152,6 @@ class DisplayTest(unittest.TestCase):
         for win, canvas in windows:
             canvas.bbox.return_value = (4,2,172,23)
         bubbles.make = Mock(side_effect=windows)
-        bubbles.left_down = Mock(return_value=False)
         bubbles.choice_sources = frozenset({"rawsilverium", "highpuritysilverium"})
         choices = (("Surowe Silverium.", 1466,722,432,19),
                    ("Silverium o wysokiej czystości.",1532,799,366,19))
@@ -242,7 +167,6 @@ class DisplayTest(unittest.TestCase):
         for (win, canvas), (label,x,mid,_,_) in zip(bubbles.choice_pool, choices):
             self.assertEqual(canvas.create_text.call_args.kwargs["text"],label)
             win.geometry.assert_called_once_with(f"177x25+{x}+{mid-12}")
-        self.assertEqual(bubbles.previous_line,"")
         self.assertEqual(bubbles.pool[0][1].create_text.call_args.kwargs["text"],text)
         self.assertEqual(bubbles.pool[0][1].create_text.call_args.kwargs["font"],("Sans",-23))
         windows[2][0].geometry.assert_called_once_with("798x74+407+913")

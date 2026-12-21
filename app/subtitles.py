@@ -13,7 +13,8 @@ from app import game_process, window_capture
 
 DEBUG = bool(os.environ.get("SPOLSZCZENIE_DEBUG"))
 ROI = (0.14, 0.65, 0.86, 1.0)  # gdzie zwykle jest tekst dialogu: ułamki okna gry (x1, y1, x2, y2)
-CAPTURE_INTERVAL = 1 / 6
+CAPTURE_INTERVAL = .1
+VANISH_FRAMES = 2
 SLOW_INTERVAL = 0.32
 MISS_GRACE = .16
 REAPPEAR_GUARD = 1.5
@@ -27,11 +28,6 @@ MAX_JOIN = 4
 PARTIAL_MIN = 5
 LOOKAHEAD = 4
 WRAP_EM = 24
-READ_BASE = .8
-READ_PER_CHAR = .055
-READ_MIN = 1.8
-READ_MAX = 6.0
-SKIP_GUARD = .35
 RED = "#240e1e"
 KEY = "#010203"
 MISSING = "\0"
@@ -240,6 +236,10 @@ class Reader(threading.Thread):
         self.capture_failures = 0
         self.generation = 0
         self.retry_ocr = threading.Event()
+        self.points = None
+        self.misses = 0
+        self.epoch = 0
+        self.lock = threading.Lock()
 
     def stop(self):
         self.stopped.set()
@@ -278,6 +278,23 @@ class Reader(threading.Thread):
     def emit(self, found):
         self.showing = bool(found)
         self.on_text(found)
+
+    def watch(self, image):
+        points = self.points
+        if not self.showing or points is None or self.still_visible(image, points):
+            self.misses = 0
+            return
+        self.misses += 1
+        if self.misses < VANISH_FRAMES:
+            return
+        self.misses = 0
+        with self.lock:
+            if self.points is not points:
+                return
+            self.points = None
+            self.epoch += 1
+            self.emit([])
+        self.retry_ocr.set()
 
     def close_capture(self):
         if self.capture:
@@ -353,9 +370,6 @@ class Reader(threading.Thread):
                     import mss
                     sct = stack.enter_context(mss.mss())
                 while not self.stopped.is_set():
-                    if self.jobs.full():
-                        self.stopped.wait(.05)
-                        continue
                     rect = self.game.poll()
                     if DEBUG and rect != getattr(self, "_rect", 0):
                         self._rect = rect
@@ -379,8 +393,11 @@ class Reader(threading.Thread):
                                 self.close_portal()
                         last_roi = None
                         self.choices = ()
-                        if self.showing:
-                            self.emit([])
+                        with self.lock:
+                            self.points = None
+                            self.epoch += 1
+                            if self.showing:
+                                self.emit([])
                     if not rect:
                         self.stopped.wait(0.35)
                         continue
@@ -406,6 +423,7 @@ class Reader(threading.Thread):
                             raise
                         self.stopped.wait(1)
                         continue
+                    self.watch(image)
                     roi = self.thumb(image)
                     now = time.monotonic()
                     interval = .18 if self.showing else RECHECK_INTERVAL
@@ -496,16 +514,9 @@ class Reader(threading.Thread):
         if not region.size:
             return False
         b,g,r = region.astype(np.int16).transpose(2,0,1)
-        golden = (r>155) & (g>135) & (g-b>24) & (r-b>42)
-        bright = (b>160) & (g>160) & (r>160) & (abs(r-b)<35)
-        gold, white = np.count_nonzero(golden), np.count_nonzero(bright)
-        if not (gold >= max(10, b.size*.016) and white < max(6, gold*.15)):
-            return False
-        gold_cols = np.flatnonzero(golden.sum(axis=0) >= 2)
-        white_cols = np.flatnonzero(bright.sum(axis=0) >= 2)
-        if not len(gold_cols):
-            return True
-        return not np.count_nonzero(white_cols > gold_cols[-1]+2) >= max(3, region.shape[0]*.3)
+        gold = np.count_nonzero((r>155) & (g>135) & (g-b>24) & (r-b>42))
+        white = np.count_nonzero((b>160) & (g>160) & (r>160) & (abs(r-b)<35))
+        return gold >= max(10, b.size*.016) and white < max(6, gold*.15)
 
     @staticmethod
     def split_speaker(text, box, image, ox, oy, width, height):
@@ -844,6 +855,7 @@ class Reader(threading.Thread):
             last_generation = missing_since = None
             visible = hidden = None
             confirm_return = False
+            epoch = self.epoch
             while not self.stopped.is_set():
                 try:
                     generation, image, (ox, oy) = self.jobs.get(timeout=0.2)
@@ -853,36 +865,41 @@ class Reader(threading.Thread):
                     continue
                 if last_generation != generation:
                     last_generation = generation
-                    points = None
                     last_check = 0.0
                     self.choice_seen.clear()
                     self.next_choice_scan = 0.0
                     missing_since = visible = hidden = None
                     confirm_return = False
+                if epoch != self.epoch:
+                    epoch = self.epoch
+                    if visible:
+                        hidden = (visible, time.monotonic())
+                    visible = missing_since = None
+                    confirm_return = False
+                points = self.points
                 started = time.perf_counter()
                 # Avoid re-running the models on an unchanged, fully read line.
                 # Periodically check for new options and additional words.
                 if (self.showing and points is not None and not self.choices
                         and started - last_check < .23 and self.still_visible(image, points)):
                     continue
-                # Discard vanished lettering before waiting for the next OCR pass.
-                if self.showing and points is not None and not self.still_visible(image, points):
-                    hidden = (visible, time.monotonic())
-                    visible = points = missing_since = None
-                    confirm_return = False
-                    self.emit([])
-                    self.retry_ocr.set()
                 last_check = started
                 found = self.read_frame(engine, image, ox, oy, generation)
                 if self.stopped.is_set() or generation != self.generation:
+                    continue
+                if epoch != self.epoch:
+                    # The screen changed while this frame was being read.
+                    self.retry_ocr.set()
                     continue
                 now = time.monotonic()
                 if self.menu_visible:
                     # A menu is a scene change, not a transient OCR miss.
                     missing_since = visible = hidden = None
                     confirm_return = False
-                    if self.showing:
-                        self.emit([])
+                    with self.lock:
+                        self.points = None
+                        if self.showing:
+                            self.emit([])
                 elif found:
                     # A fading line can briefly be recognized again after it has gone.
                     source = found[0][0][1]
@@ -904,8 +921,13 @@ class Reader(threading.Thread):
                         points = self.glyphs(image, found[0][1], ox, oy)
                     if found[0][0][2] < 1:
                         last_check = 0.0
-                    visible = source
-                    self.emit(found)
+                    with self.lock:
+                        if epoch != self.epoch:
+                            self.retry_ocr.set()
+                            continue
+                        self.points = points
+                        visible = source
+                        self.emit(found)
                 else:
                     confirm_return = False
                     if self.showing:
@@ -916,12 +938,13 @@ class Reader(threading.Thread):
                             continue
                         if missing_since is None:
                             missing_since = now - (time.perf_counter() - started)
-                        # End promptly if we have visual evidence that the line
-                        # vanished. Without it, tolerate a longer OCR gap.
-                        grace = .22 if points is not None else MISS_GRACE
-                        if now - missing_since >= grace:
+                        # End at once if the letters are gone as well.
+                        # Without that evidence, tolerate a short OCR gap.
+                        if points is not None or now - missing_since >= MISS_GRACE:
                             hidden = (visible, now)
-                            self.emit([])
+                            with self.lock:
+                                self.points = None
+                                self.emit([])
                         else:
                             self.retry_ocr.set()
                 # Leave CPU time for the game during continuously changing scenes.
@@ -939,16 +962,9 @@ class Bubbles:
         self.choice_pool, self.choices = [], ()
         self.choice_sources = frozenset()
         self.excluded = sys.platform == "win32"
-        self.hidden = self.pressed = False
-        self.progress = {}
-        self.timer = None
-        self.reveals = {}
-        self.previous_line = ""
+        self.hidden = False
         self.anchor = None
         self.last_bounds = None
-        self.linger = None
-        self.clicked = False
-        self.skipped = None
         self.display = None
         if not self.excluded:
             import ctypes as c
@@ -959,46 +975,6 @@ class Bubbles:
                 self.display = c.c_void_p(self.x.XOpenDisplay(None))
             except OSError:
                 pass
-
-    def left_down(self):
-        import ctypes as c
-        if sys.platform == "win32":
-            return bool(c.windll.user32.GetAsyncKeyState(1) & 0x8001)
-        if self.display:
-            values = [c.c_ulong() for _ in range(7)]
-            self.x.XQueryPointer(self.display, self.root.winfo_id(), *(c.byref(v) for v in values))
-            return bool(values[-1].value & 256)
-        return False
-
-    @staticmethod
-    def word_schedule(text, source):
-        # The OCR index stores normalized English, without spaces/punctuation.
-        # Compare like lengths. Finish long lines early enough to read them.
-        ends = [m.end() for m in re.finditer(r"\S+", text)] or [len(text)]
-        ends[-1] = len(text)
-        ratio = min(1.0, len(key(source)) / max(1, len(key(text))))
-        interval = min(.115 * max(.35, ratio), 1.65 / max(1, len(ends)-1))
-        return ends, interval
-
-    def animate(self):
-        self.timer = None
-        if not self.shown:
-            return
-        down = self.left_down()
-        now = time.monotonic()
-        pending = False
-        for (_, canvas), ((text, source, _), _, _) in zip(self.pool, self.shown):
-            start, ends, interval = self.reveals[source]
-            index = min(len(ends)-1, int((now-start) / interval))
-            count = len(text) if down and not self.pressed else ends[index]
-            count = max(count, self.progress[source])
-            pending |= count < len(text)
-            if count != self.progress[source]:
-                self.progress[source] = count
-                canvas.itemconfigure("translation", text=self.previous_line + text[:count])
-        self.pressed = down
-        if pending:
-            self.timer = self.root.after(16, self.animate)
 
     def make(self):
         import tkinter as tk
@@ -1029,9 +1005,8 @@ class Bubbles:
 
     def apply_colors(self, colors):
         self.colors = bubble_style.palette(colors)
-        for (win, canvas), ((text, source, _), box, line_h) in zip(self.pool, self.shown):
-            self.draw(win, canvas, self.previous_line + text, box, line_h)
-            canvas.itemconfigure("translation", text=self.previous_line + text[:self.progress[source]])
+        for (win, canvas), ((text, _, _), box, line_h) in zip(self.pool, self.shown):
+            self.draw(win, canvas, text, box, line_h)
 
     def draw(self, win, canvas, text, box, line_h):
         x1, y1, x2, y2, left, top, right, bottom = box
@@ -1076,76 +1051,7 @@ class Bubbles:
             win.deiconify()
             win.lift()
 
-    def carry_over(self, found):
-        """Keep at most one short-lived spoken line, never the displayed history."""
-        if not self.shown or not found:
-            return ""
-        old, src, fraction = self.shown[0][0]
-        text, next_src, _ = found[0][0]
-        if src == next_src:
-            return self.previous_line
-        duration = time.monotonic() - self.reveals[src][0]
-        # Carry only brief interjections, never a full previous paragraph.
-        if len(old) > 55 or len(old.split()) > 9:
-            return ""
-        reading_time = .5
-        if (duration >= reading_time or key(text).startswith(key(old))
-                or next_src.startswith(src) or src.startswith(next_src)
-                or (src in self.choice_sources and self.choices)
-                or any(old == option[0] for option in self.choices)
-                or (fraction < 1 and (duration < .35 or src[:5] == next_src[:5]))):
-            return ""
-        return old + "\n"
-
-    def clear_history(self, history, source):
-        if self.shown and self.previous_line == history and self.shown[0][0][1] == source:
-            self.previous_line = ""
-            text = self.shown[0][0][0]
-            self.pool[0][1].itemconfigure("translation", text=text[:self.progress[source]])
-
-    def reading_deadline(self):
-        (text, source, _), _, _ = self.shown[0]
-        start, ends, interval = self.reveals[source]
-        words = len(self.previous_line + text)
-        reading = min(READ_MAX, max(READ_MIN, READ_BASE + READ_PER_CHAR*words))
-        return start + interval*(len(ends)-1) + reading
-
-    def expire(self):
-        self.linger = None
-        self.show([])
-
-    def poll_click(self):
-        down = self.left_down()
-        clicked = down and not self.clicked
-        self.clicked = down
-        if not clicked or not self.shown:
-            return False
-        self.skipped = (self.shown[0][0][1], time.monotonic())
-        self.show([])
-        return True
-
-    def show(self, found, linger=False):
-        if self.linger is not None:
-            if not found and linger and self.shown:
-                return
-            self.root.after_cancel(self.linger)
-            self.linger = None
-        if found and self.skipped and found[0][0][1] == self.skipped[0]:
-            if time.monotonic() - self.skipped[1] < SKIP_GUARD:
-                return
-        elif found:
-            self.skipped = None
-        if not found and linger and self.shown and self.reveals:
-            wait = self.reading_deadline() - time.monotonic()
-            if wait > .05:
-                for (_, canvas), ((text, source, _), _, _) in zip(self.pool, self.shown):
-                    self.progress[source] = len(text)
-                    canvas.itemconfigure("translation", text=self.previous_line + text)
-                if self.timer is not None:
-                    self.root.after_cancel(self.timer)
-                    self.timer = None
-                self.linger = self.root.after(round(wait*1000), self.expire)
-                return
+    def show(self, found):
         # A late OCR result from before the menu opened must never replace
         # the speech with a choice or carry it into the next utterance.
         if found and self.choices:
@@ -1166,7 +1072,7 @@ class Bubbles:
             # rows. Its bottom right stays fixed until the game window moves.
             if len(new) == len(old) == 8 and old[2:4] == new[2:4]:
                 # Grow when the game reveals more of the English line, so
-                # none of it shows around the window. Preserve the word timer.
+                # none of it shows around the window.
                 if self.last_bounds:
                     x, y, w, h = self.last_bounds
                     l, t = min(old[4], new[4]), min(old[5], new[5])
@@ -1177,9 +1083,7 @@ class Bubbles:
                         self.shown = [(row, box, size)]
                         self.anchor = self.last_bounds[:2]
                         win, canvas = self.pool[0]
-                        text, src, _ = row
-                        self.draw(win, canvas, self.previous_line + text, box, size)
-                        canvas.itemconfigure("translation", text=self.previous_line + text[:self.progress[src]])
+                        self.draw(win, canvas, row[0], box, size)
                 return
         elif found and found[0][0][2] < 1 and len(found[0][1]) == 8:
             row, box, line_h = found[0]
@@ -1213,44 +1117,20 @@ class Bubbles:
                 same_start = old_src.startswith(new_src) or new_src.startswith(old_src)
                 same_line = abs(old_box[5]-new_box[5]) <= max(old_h, new_h)
                 if same_line and row[2] < 1 and old_src.startswith(new_src) and len(old_src) > len(new_src) >= 5:
-                    # A dropped suffix is not a new line. Avoid restarting the
-                    # typewriter on a shorter match from the same words.
+                    # A dropped suffix is not a new line. Avoid redrawing
+                    # on a shorter match from the same words.
                     return
                 # A new prediction on the same baseline may belong to a
                 # different speaker. Only pin matching dialogue prefixes.
                 keep_anchor = same_start
-        self.previous_line = self.carry_over(found)
-        if self.previous_line:
-            old_source = self.shown[0][0][1]
-            remaining = self.reveals[old_source][0] + .5 - time.monotonic()
-            self.root.after(max(1, round(remaining*1000)), self.clear_history, self.previous_line, found[0][0][1])
-        self.anchor = self.last_bounds[:2] if keep_anchor and not self.previous_line else None
-        # Geometry may change when choices appear. OCR completeness must
-        # neither restart nor fast-forward the independent word timer.
-        previous = {src: text for (text, src, _), _, _ in self.shown}
-        if self.timer is not None:
-            self.root.after_cancel(self.timer)
-            self.timer = None
-        reveals, progress = {}, {}
+        self.anchor = self.last_bounds[:2] if keep_anchor else None
         self.shown = found
         while len(self.pool) < len(found):
             self.pool.append(self.make())
-        for (win, canvas), ((text, src, _), box, line_h) in zip(self.pool, found):
-            self.draw(win, canvas, self.previous_line + text, box, line_h)
-            if previous.get(src) == text:
-                reveals[src] = self.reveals[src]
-                progress[src] = self.progress[src]
-            else:
-                ends, interval = self.word_schedule(text, src)
-                reveals[src] = (time.monotonic(), ends, interval)
-                progress[src] = len(text) if self.skipped and self.skipped[0] == src else ends[0]
-            canvas.itemconfigure("translation", text=self.previous_line + text[:progress[src]])
-        self.reveals, self.progress = reveals, progress
+        for (win, canvas), ((text, _, _), box, line_h) in zip(self.pool, found):
+            self.draw(win, canvas, text, box, line_h)
         for win, _ in self.pool[len(found):]:
             win.withdraw()
-        if found:
-            self.pressed = self.left_down()
-            self.animate()
 
     def show_choices(self, choices):
         if choices == self.choices:
@@ -1260,9 +1140,6 @@ class Bubbles:
             text, src, _ = self.shown[0][0]
             if any(text == item[0] for item in choices):
                 self.show([])
-            elif self.previous_line and any(self.previous_line.strip() == item[0] for item in choices):
-                self.previous_line = ""
-                self.apply_colors(self.colors)
         while len(self.choice_pool) < len(choices):
             self.choice_pool.append(self.make())
         for (win, canvas), (text, x, mid, room, size) in zip(self.choice_pool, choices):

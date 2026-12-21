@@ -79,6 +79,137 @@ class CaptureTest(unittest.TestCase):
         image[42:60] = 0
         self.assertFalse(self.reader.still_visible(image, points))
 
+    def test_screen_watch_hides_old_line_without_ocr(self):
+        r = self.reader
+        text = np.zeros((90, 180, 4), dtype=np.uint8)
+        text[42:60, 45:138:6, :3] = 238
+        empty = np.zeros_like(text)
+        r.points = r.glyphs(text, (0,0,180,90,45,42,138,60), 0, 0)
+        r.showing = True
+        line = r.points
+        for frame in (text, empty, text, empty):
+            r.watch(frame)
+        r.on_text.assert_not_called()
+        self.assertIs(r.points, line)
+        r.watch(empty)
+        r.on_text.assert_called_once_with([])
+        self.assertIsNone(r.points)
+        self.assertEqual(r.epoch, 1)
+        self.assertTrue(r.retry_ocr.is_set())
+        r.watch(empty)
+        r.on_text.assert_called_once()
+
+    def test_stale_reading_is_dropped_after_screen_changed(self):
+        r = self.reader
+        r.jobs = queue.Queue()
+        r.load_engine = Mock()
+        image = np.zeros((90, 180, 4), dtype=np.uint8)
+        image[42:60, 45:138:6, :3] = 238
+        box = (0,0,180,90,45,42,138,60)
+        old = [(("Stara kwestia.", "old", 1), box, 20)]
+        new = [(("Nowa kwestia.", "new", 1), box, 20)]
+        def read(*args):
+            if r.read.call_count == 1:
+                r.epoch += 1
+                return old
+            return new
+        r.read = Mock(side_effect=read)
+        for _ in range(2):
+            r.jobs.put((0, image, (0, 0)))
+        r.on_text.side_effect = lambda text: r.stop() if text == new else None
+        r.ocr_loop()
+        r.on_error.assert_not_called()
+        self.assertEqual([c.args[0] for c in r.on_text.call_args_list], [new])
+        self.assertIsNotNone(r.points)
+
+    def test_quick_lines_replace_each_other_and_vanish_with_the_screen(self):
+        r = self.reader
+        r.jobs = queue.Queue()
+        r.load_engine = Mock()
+        first = np.zeros((90, 180, 4), dtype=np.uint8)
+        first[42:60, 45:138:6, :3] = 238
+        second = np.zeros_like(first)
+        second[42:60, 48:150:5, :3] = 238
+        empty = np.zeros_like(first)
+        box = (0,0,180,90,45,42,138,60)
+        a = [(("Pierwsza.", "first", 1), box, 20)]
+        b = [(("Druga.", "second", 1), (*box[:6], 150, 60), 20)]
+        shown = []
+        r.on_text.side_effect = shown.append
+        r.read = Mock(return_value=a)
+        r.jobs.put((0, first, (0, 0)))
+        r.stopped.wait = Mock(side_effect=lambda t: r.stop() if r.jobs.empty() else None)
+        r.ocr_loop()
+        self.assertEqual(shown, [a])
+        r.stopped.clear()
+        for frame in (second, second):
+            r.watch(frame)
+        self.assertEqual(shown, [a, []])
+        r.read = Mock(return_value=b)
+        r.jobs.put((0, second, (0, 0)))
+        r.ocr_loop()
+        self.assertEqual(shown, [a, [], b])
+        r.stopped.clear()
+        for frame in (empty, empty):
+            r.watch(frame)
+        self.assertEqual(shown, [a, [], b, []])
+        r.read = Mock(return_value=[])
+        r.jobs.put((0, empty, (0, 0)))
+        r.ocr_loop()
+        self.assertEqual(shown, [a, [], b, []])
+        r.on_error.assert_not_called()
+
+    def test_one_loop_follows_screen_through_two_quick_lines(self):
+        r = self.reader
+        r.jobs = queue.Queue()
+        r.load_engine = Mock()
+        first = np.zeros((90, 180, 4), dtype=np.uint8)
+        first[42:60, 45:138:6, :3] = 238
+        second = np.zeros_like(first)
+        second[42:60, 48:150:5, :3] = 238
+        box = (0,0,180,90,45,42,138,60)
+        a = [(("Pierwsza.", "first", 1), box, 20)]
+        b = [(("Druga.", "second", 1), (*box[:6], 150, 60), 20)]
+        shown = []
+        r.on_text.side_effect = shown.append
+        frames = iter([(first, a), (second, b), (first, a), (first, a)])
+        def read(*args):
+            frame, result = current[0]
+            return result
+        current = [None]
+        def next_job():
+            try:
+                frame, result = next(frames)
+            except StopIteration:
+                r.stop()
+                return
+            for _ in range(2):
+                r.watch(frame)
+            current[0] = (frame, result)
+            r.jobs.put((0, frame, (0, 0)))
+        r.read = Mock(side_effect=read)
+        r.stopped.wait = Mock(side_effect=lambda t: next_job())
+        with patch("app.subtitles.time.perf_counter", side_effect=[0, 0, 1, 1, 2, 2, 3, 3, 4, 4]):
+            next_job()
+            r.ocr_loop()
+        r.on_error.assert_not_called()
+        self.assertEqual(shown, [a, [], b, [], a, a])
+
+    def test_missing_letters_and_empty_reading_hide_at_once(self):
+        r = self.reader
+        r.jobs = queue.Queue()
+        r.load_engine = Mock()
+        image = np.zeros((90, 180, 4), dtype=np.uint8)
+        image[42:60, 45:138:6, :3] = 238
+        line = [(("Kwestia.", "speech", 1), (0,0,180,90,45,42,138,60), 20)]
+        r.read = Mock(side_effect=[line, []])
+        r.jobs.put((0, image, (0, 0)))
+        r.jobs.put((0, np.zeros_like(image), (0, 0)))
+        r.on_text.side_effect = lambda text: None if text else r.stop()
+        r.ocr_loop()
+        self.assertEqual([c.args[0] for c in r.on_text.call_args_list], [line, []])
+        self.assertIsNone(r.points)
+
     def test_unreadable_frames_keep_visible_dialogue(self):
         r = self.reader
         r.jobs = queue.Queue()
@@ -303,28 +434,19 @@ class CaptureTest(unittest.TestCase):
         engine.return_value = ([word("Jump!", 360)], None)
         self.assertEqual(r.read(engine, image, 0, 0, (0, 800))[0][0][0], "Skacz!")
 
-    def test_word_animation_ignores_full_ocr_and_small_jitter(self):
+    def test_full_translation_ignores_full_ocr_and_small_jitter(self):
         with patch("sys.platform", "win32"):
             bubbles = subtitles.Bubbles(Mock(), "Sans")
         win, canvas = Mock(), Mock()
         bubbles.make = Mock(return_value=(win, canvas))
         bubbles.draw = Mock()
-        bubbles.left_down = Mock(return_value=False)
         text = ("To jest cały dialog.", "complete", 1.0)
         bubbles.show([(text, (230, 444, 860, 510), 22)])
-        canvas.itemconfigure.assert_called_with("translation", text="To")
         bubbles.show([(text, (232, 445, 861, 509), 22)])
         bubbles.draw.assert_called_once()
+        self.assertEqual(bubbles.draw.call_args.args[2], text[0])
         win.withdraw.assert_not_called()
-        bubbles.root.after.assert_called_once()
-        start, ends, delay = bubbles.reveals["complete"]
-        with patch("app.subtitles.time.monotonic", return_value=start+1.1*delay):
-            bubbles.animate()
-            canvas.itemconfigure.assert_called_with("translation", text="To jest")
-        bubbles.left_down.return_value = True
-        bubbles.animate()
-        canvas.itemconfigure.assert_called_with("translation", text=text[0])
-        self.assertIsNone(bubbles.timer)
+        bubbles.root.after.assert_not_called()
 
     def test_factory_never_appended_when_button_recognition_flickers(self):
         r = self.reader
@@ -391,7 +513,6 @@ class CaptureTest(unittest.TestCase):
             bubbles = subtitles.Bubbles(Mock(), "Sans")
         win, canvas = Mock(), Mock()
         bubbles.make = Mock(return_value=(win,canvas))
-        bubbles.left_down = Mock(return_value=False)
         canvas.bbox.return_value = (7,5,220,28)
         for rows in ([merged], [name], [name,role,speech], [speech], [name], [merged]):
             result = r.match_rows(r.lines(rows,keep_speaker=True),frame.shape,frame,0,0,(0,800))
@@ -402,7 +523,6 @@ class CaptureTest(unittest.TestCase):
             bubbles.show(result)
         win.geometry.assert_called_once()
         self.assertGreaterEqual(bubbles.last_bounds[0],296)
-        self.assertEqual(bubbles.previous_line,"")
 
     def test_speaker_role_and_missing_label_keep_original_name(self):
         r = self.reader
@@ -502,7 +622,7 @@ class CaptureTest(unittest.TestCase):
         line = [(("Pierwsza", "first", 1), (), 20)]
         next_line = [(("Druga", "second", 1), (), 20)]
         readings = [line, [], [], line, [], [], line, [], next_line]
-        times = [0, 3, 3.2, 3.5, 4, 6.8, 6.9, 7, 7.1]
+        times = [0, 3, 3.1, 3.2, 4, 6.8, 6.9, 7, 7.1]
         for _ in readings:
             r.jobs.put((0, image, (0, 0)))
         r.read = Mock(side_effect=readings)

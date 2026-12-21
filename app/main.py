@@ -305,12 +305,9 @@ def gui(auto_subtitles=True, probe=None):
                 if owner is self.reader:
                     found = result
             self.bubbles.show_choices(self.reader.choices if self.reader else ())
-            if self.reader and self.bubbles.poll_click():
-                self.reader.retry_ocr.set()
             if found is not None:
                 found = found if self.reader else []
-                linger = not found and not (self.reader and self.reader.menu_visible)
-                self.bubbles.show([f for f in found if not f[0][0].startswith(subtitles.MISSING)], linger)
+                self.bubbles.show([f for f in found if not f[0][0].startswith(subtitles.MISSING)])
             while not self.blank_requests.empty():
                 hidden, done = self.blank_requests.get()
                 self.bubbles.blank(hidden)
