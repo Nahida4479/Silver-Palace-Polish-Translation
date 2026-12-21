@@ -53,7 +53,7 @@ class Matcher:
         self.choices = {}
         for en, pl in choices:
             token = key(clean(en, female))
-            if token and pl:
+            if token and pl and any(c.isalpha() for c in clean(pl, female)):
                 self.choices[token] = compact.get(token, clean(pl, female))
         cleaned = [(clean(en, female), None if pl and "{" in pl and not any(
             c.isalpha() for c in clean(pl, female)) else pl) for en, pl in pairs]
