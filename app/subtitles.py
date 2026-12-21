@@ -253,7 +253,7 @@ class GameWindow:
         if out.returncode != 0 or len(lines) < 2:
             rect = self.wayland_gamescope()
             if rect is False and not self.nested_checked[2]:
-                self.explain("xdotool nie widzi aktywnego okna, a gry nie ma w gamescope: "
+                self.explain("xdotool nie widzi aktywnego okna, a nie znalazłem gry uruchomionej przez gamescope: "
                              + (out.stderr.strip() or out.stdout.strip() or f"kod {out.returncode}"))
             return rect
         self.nested = None
@@ -296,14 +296,18 @@ class GameWindow:
 
     def find_gamescope(self):
         pid = game_process.gamescope_game(self.game_dir)
-        if pid:
-            full, width, height = game_process.gamescope_output(game_process.gamescope_options(pid))
-            screen = window_capture.screen_for(width, height) if full else None
-            if screen:
-                self.explain(f"Gra w gamescope (PID {pid}), ekran {screen}.")
-                return screen, pid
-            self.explain("Gra jest w gamescope, ale nie na pełnym ekranie, więc nie wiem, gdzie jest jego okno.")
-        return False, None
+        if not pid:
+            return False, None
+        options = game_process.gamescope_options(pid)
+        full, width, height = game_process.gamescope_output(options)
+        screen = window_capture.screen_for(width, height)
+        about = (f"gamescope PID {pid} ({game_process.describe(pid)}), opcje {' '.join(options)!r}, "
+                 f"pełny ekran: {'tak' if full else 'nie'}, wyjście {width}x{height}")
+        if screen:
+            self.explain(f"Gra w gamescope: {about}, ekran {screen}.")
+            return screen, pid
+        self.explain(f"Gra jest w gamescope ({about}), ale xrandr nie podał żadnego monitora.")
+        return False, pid
 
     def gamescope(self, pid):
         """The game started with gamescope appears as a gamescope window."""

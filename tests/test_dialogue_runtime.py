@@ -82,16 +82,26 @@ class DialogueRuntimeTest(unittest.TestCase):
             self.assertEqual(game.linux(), (0, 0, 1920, 1080))
             self.assertEqual((game.nested, game.window), (40, ("gamescope", 40)))
 
-    def test_windowed_gamescope_has_no_known_place(self):
+    def test_gamescope_without_fullscreen_flag_uses_matching_or_primary_monitor(self):
         failed = Mock(returncode=1, stdout="", stderr="")
         with patch("subprocess.run", return_value=failed), \
                 patch.object(game_process, "gamescope_game", return_value=40), \
-                patch.object(game_process, "gamescope_options", return_value=["-w", "2560", "-h", "1440"]):
+                patch.object(game_process, "gamescope_options", return_value=["-w", "2560", "-h", "1440"]), \
+                patch.object(subtitles.window_capture, "screen_for", return_value=(0, 0, 1920, 1080)) as screen:
+            self.assertEqual(subtitles.GameWindow().linux(), (0, 0, 1920, 1080))
+            screen.assert_called_with(None, None)
+        with patch("subprocess.run", return_value=failed), \
+                patch.object(game_process, "gamescope_game", return_value=40), \
+                patch.object(game_process, "gamescope_options", return_value=[]), \
+                patch.object(subtitles.window_capture, "screen_for", return_value=None):
             self.assertFalse(subtitles.GameWindow().linux())
 
     def test_gamescope_options_and_game_below_it(self):
         self.assertEqual(game_process.gamescope_output(["-W", "1920", "--output-height=1080", "-f"]), (True, 1920, 1080))
         self.assertEqual(game_process.gamescope_output(["-w", "2560", "-h", "1440"]), (False, None, None))
+        self.assertEqual(game_process.gamescope_output(["-fW1920", "-H", "1080", "--backend", "sdl"]), (True, 1920, 1080))
+        self.assertEqual(game_process.gamescope_output(["-W", "-f", "-bH1080"]), (False, None, 1080))
+        self.assertEqual(game_process.gamescope_output(["--output-width", "1920", "--fullscreen"]), (True, 1920, None))
         tree = {10: 1, 11: 10, 12: 11, 13: 12, 20: 1, 21: 20}
         images = {13: r"Z:\Games\SilverPalace\Binaries\Win64\SilverPalace-Win64-Shipping.exe", 21: "SilverPalace.exe"}
         with patch.object(game_process, "process_tree", return_value=tree), \
@@ -102,6 +112,17 @@ class DialogueRuntimeTest(unittest.TestCase):
                 patch.object(game_process, "linux_image", side_effect=lambda pid: images.get(pid, "/usr/bin/x")), \
                 patch.object(game_process, "is_gamescope", return_value=False):
             self.assertIsNone(game_process.gamescope_game())
+
+    def test_gamescope_reaper_is_not_gamescope(self):
+        tree = {10: 1, 11: 10, 12: 11, 13: 12}
+        exes = {10: "/usr/bin/gamescope", 11: "/usr/bin/gamescopereaper", 12: "/usr/bin/python3",
+                13: "/games/SilverPalace-Win64-Shipping.exe"}
+        with patch.object(game_process, "process_tree", return_value=tree), \
+                patch.object(game_process, "linux_image", side_effect=lambda pid: exes[pid]), \
+                patch.object(game_process.os, "readlink", side_effect=lambda path: exes[int(path.split("/")[2])]):
+            self.assertTrue(game_process.is_gamescope(10))
+            self.assertFalse(game_process.is_gamescope(11))
+            self.assertEqual(game_process.gamescope_game(), 10)
 
     def test_monitor_and_pipewire_node_of_gamescope(self):
         from app import window_capture

@@ -64,11 +64,16 @@ def describe(pid):
         return f"brak dostępu do /proc/{pid}: {error.strerror}"
 
 
+GAMESCOPE_TOOLS = ("gamescopereaper", "gamescopestream", "gamescopectl", "gamescope-type")
+
+
 def is_gamescope(pid):
+    """gamescope itself, not the gamescopereaper that it starts the game with."""
     try:
-        return Path(os.readlink(f"/proc/{pid}/exe")).name.startswith("gamescope")
+        name = Path(os.readlink(f"/proc/{pid}/exe")).name
     except OSError:
         return False
+    return name.startswith("gamescope") and not name.startswith(GAMESCOPE_TOOLS)
 
 
 def runs_game_under(root, game_dir=None):
@@ -124,22 +129,42 @@ def gamescope_game(game_dir=None):
 def gamescope_options(pid):
     """gamescope's own options, without the command it starts."""
     try:
-        args = [os.fsdecode(a) for a in (Path("/proc") / str(pid) / "cmdline").read_bytes().split(b"\0")[1:]]
+        args = [os.fsdecode(a) for a in (Path("/proc") / str(pid) / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")[1:]]
     except OSError:
         return []
     return args[:args.index("--")] if "--" in args else args
 
 
+WITH_VALUE = "whrmSFWHsoORTC"
+
+
 def gamescope_output(options):
-    """(fullscreen, output width, output height) from gamescope's options."""
-    size = {}
-    for i, arg in enumerate(options):
-        name, _, value = arg.partition("=")
-        key = {"-W": "w", "--output-width": "w", "-H": "h", "--output-height": "h"}.get(name)
-        if key:
-            try:
-                size[key] = int(value or options[i + 1])
-            except (ValueError, IndexError):
-                pass
-    full = any(a in ("-f", "--fullscreen") for a in options)
-    return full, size.get("w"), size.get("h")
+    """(fullscreen, output width, output height) from gamescope's options, read as getopt does."""
+    found, full = {}, False
+    args = iter(options)
+    for arg in args:
+        if arg.startswith("--"):
+            name, eq, value = arg[2:].partition("=")
+            if name == "fullscreen":
+                full = True
+            elif name in ("output-width", "output-height"):
+                found[name[7]] = value if eq else next(args, "")
+            continue
+        if not arg.startswith("-") or arg == "-":
+            continue
+        flags = arg[1:]
+        for i, flag in enumerate(flags):
+            if flag == "f":
+                full = True
+            if flag in WITH_VALUE:
+                value = flags[i + 1:] or next(args, "")
+                if flag in "WH":
+                    found["w" if flag == "W" else "h"] = value
+                break
+    size = []
+    for key in "wh":
+        try:
+            size.append(int(found[key]))
+        except (KeyError, ValueError):
+            size.append(None)
+    return full, *size
