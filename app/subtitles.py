@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 from bisect import bisect_left
+from itertools import combinations
 from contextlib import ExitStack
 
 from app import bubble_style
@@ -31,6 +32,8 @@ WRAP_EM = 24
 RED = "#240e1e"
 KEY = "#010203"
 MISSING = "\0"
+PLAYER, SIBLING = "\1", "\2"
+NAMES = re.compile(r"[{<](Second)?PlayerName[}>]")
 UI_LABELS = {
     "progress", "stars", "ongoing project", "brainstorm", "thought experiment",
     "settings", "controls", "graphics", "display", "audio", "account", "language",
@@ -57,10 +60,13 @@ class Matcher:
                 self.choices[token] = compact.get(token, clean(pl, female))
         cleaned = [(clean(en, female), None if pl and "{" in pl and not any(
             c.isalpha() for c in clean(pl, female)) else pl) for en, pl in pairs]
+        self.names = {PLAYER: "…", SIBLING: "Hugin" if female else "Munin"}
         self.exact = {}
         for source, pl in sorted(cleaned, key=lambda pair: (pair[1] is None, "{" in pair[0])):
             k = key(source)
             if k:
+                if pl is not None:
+                    pl = NAMES.sub(lambda m: SIBLING if m.group(1) else PLAYER, pl)
                 self.exact.setdefault(k, clean(pl, female) if pl is not None else MISSING + source)
         self.order, self.pos = [], {}
         for source, _ in cleaned:
@@ -103,25 +109,64 @@ class Matcher:
                 return cand
         return None
 
+    def named(self, text):
+        for mark, name in self.names.items():
+            text = text.replace(mark, name)
+        return text
+
+    def unnamed(self, text):
+        """The OCR index has no player names. Try the line without them."""
+        words = text.split()
+        if not 2 <= len(words) <= 60:
+            return []
+        keys = [key(word) for word in words]
+        names = [i for i, word in enumerate(words)
+                 if any(c.isdigit() for c in keys[i]) or word.strip("\"'“”‘’(…[.,!?:;-")[:1].isupper()]
+        found, seen = [], set()
+        for count in (1, 2):
+            for picked in combinations(names, count):
+                k = "".join(part for i, part in enumerate(keys) if i not in picked)
+                if len(k) >= 10 and k not in seen:
+                    seen.add(k)
+                    found.append((k, picked))
+        return found
+
     def find(self, text, early=False):
         k = key(text)
         if k in self.exact:
-            return self.exact[k], 101, k, False
+            return self.named(self.exact[k]), 101, k, False
+        options = self.unnamed(text)
+        for option, picked in options:
+            if option in self.exact:
+                self.learn(text, picked)
+                return self.named(self.exact[option]), 101, option, False
         cand = self.predict(k)
         if cand:
-            return self.exact[cand], 100, cand, True
-        if early and len(k) >= PARTIAL_MIN and any(c.isalpha() for c in k):
+            return self.named(self.exact[cand]), 100, cand, True
+        if early:
             # Search the entire index even after a scene jump, before fuzzy matching.
-            pos = bisect_left(self.prefixes, k)
-            if pos < len(self.prefixes) and self.prefixes[pos].startswith(k):
-                if pos + 1 == len(self.prefixes) or not self.prefixes[pos + 1].startswith(k):
-                    cand = self.prefixes[pos]
-                    return self.exact[cand], 100, cand, True
+            for prefix, picked in [(k, ())] + options:
+                if len(prefix) < (12 if picked else PARTIAL_MIN) or not any(c.isalpha() for c in prefix):
+                    continue
+                pos = bisect_left(self.prefixes, prefix)
+                if pos < len(self.prefixes) and self.prefixes[pos].startswith(prefix):
+                    if pos + 1 == len(self.prefixes) or not self.prefixes[pos + 1].startswith(prefix):
+                        if picked:
+                            self.learn(text, picked)
+                        cand = self.prefixes[pos]
+                        return self.named(self.exact[cand]), 100, cand, True
         if len(k) >= 8 and self.long:
             from rapidfuzz import fuzz, process
             hit = process.extractOne(k, self.long, scorer=fuzz.ratio, score_cutoff=88)
-            return (self.exact[hit[0]], hit[1], hit[0], False) if hit else None
+            return (self.named(self.exact[hit[0]]), hit[1], hit[0], False) if hit else None
         return None
+
+    def learn(self, text, picked):
+        words = text.split()
+        for i in picked:
+            name = words[i].strip("\"'“”‘’(…[.,!?:;-")
+            if name and name != self.names[SIBLING]:
+                self.names[PLAYER] = name
 
     def translate(self, lines, span=None, details=False):
         found = []

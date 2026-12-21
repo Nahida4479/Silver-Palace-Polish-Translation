@@ -96,6 +96,23 @@ class DialogueRuntimeTest(unittest.TestCase):
             send.assert_not_called()
 
 
+class PlayerNameTest(unittest.TestCase):
+    def test_line_with_typed_player_name_is_translated_with_names(self):
+        source = "so answer me this why do you wish to place a grave for yourself and"
+        pl = "{PlayerName}, powiedz mi więc: dlaczego chcesz postawić nagrobek dla siebie i {SecondPlayerName}?"
+        line = "So, Nahida4479, answer me this: why do you wish to place a grave for yourself and Munin?"
+        matcher = subtitles.Matcher([(source, pl), ("hello there", "Cześć.")])
+        self.assertEqual(matcher.find(line)[0],
+                         "Nahida4479, powiedz mi więc: dlaczego chcesz postawić nagrobek dla siebie i Munin?")
+        self.assertEqual(matcher.find("So, Nahida4479, answer me this", early=True)[0][:10], "Nahida4479")
+        self.assertEqual(matcher.find("Hello there.")[0], "Cześć.")
+        female = subtitles.Matcher([(source, pl)], female=True)
+        self.assertEqual(female.find(line.replace("Nahida4479", "Ola").replace("Munin", "Hugin"))[0],
+                         "Ola, powiedz mi więc: dlaczego chcesz postawić nagrobek dla siebie i Hugin?")
+        unknown = subtitles.Matcher([("hi there my friend", "<PlayerName>, cześć!")])
+        self.assertEqual(unknown.find("Hi there my friend")[0], "…, cześć!")
+
+
 class TranslationGenderTest(unittest.TestCase):
     def test_spaced_polish_gender_marker_is_resolved(self):
         from common.dialogue import clean
