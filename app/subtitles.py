@@ -15,7 +15,7 @@ DEBUG = bool(os.environ.get("SPOLSZCZENIE_DEBUG"))
 ROI = (0.14, 0.65, 0.86, 1.0)  # gdzie zwykle jest tekst dialogu: ułamki okna gry (x1, y1, x2, y2)
 CAPTURE_INTERVAL = 1 / 6
 SLOW_INTERVAL = 0.32
-MISS_GRACE = .55
+MISS_GRACE = .16
 REAPPEAR_GUARD = 1.5
 RECHECK_INTERVAL = 1.5
 DET_SIDE = 960
@@ -402,7 +402,7 @@ class Reader(threading.Thread):
                         continue
                     roi = self.thumb(image)
                     now = time.monotonic()
-                    interval = .35 if self.showing else RECHECK_INTERVAL
+                    interval = .18 if self.showing else RECHECK_INTERVAL
                     if self.changed(last_roi, roi) or self.retry_ocr.is_set() or now - last_read >= interval:
                         self.retry_ocr.clear()
                         last_read, last_roi = now, roi
@@ -546,10 +546,34 @@ class Reader(threading.Thread):
         b, g, r = strip.astype(np.int16).transpose(2, 0, 1)
         gold = (r > 145) & (g > 120) & (r-b > 42) & (g-b > 22)
         cols = np.flatnonzero(gold.sum(axis=0) >= 2)
-        if (len(cols) >= height*.35 and strip.shape[1]-cols[-1] <= height*1.6
+        if (len(cols) >= height*.35 and strip.shape[1]-cols[-1] <= height*2.2
                 and gold.mean() < .36):
             return left
         return None
+
+    @staticmethod
+    def speech_start(image, first, edge, ox, oy):
+        """Locate the gap after the gold colon in original screen pixels."""
+        import numpy as np
+        _, top, _, bottom = first
+        h = bottom - top
+        if h < 8 or bottom <= oy:
+            return edge
+        start = max(0, edge - ox - 3*h)
+        strip = image[max(0, top-oy):bottom-oy, start:edge-ox+2*h, :3]
+        if not strip.size:
+            return edge
+        b, g, r = strip.astype(np.int16).transpose(2, 0, 1)
+        gold = np.flatnonzero(((r > 145) & (g > 120) & (r-b > 42) & (g-b > 22)).sum(axis=0) >= 2)
+        white = np.flatnonzero(((b > 155) & (g > 155) & (r > 155) & (abs(r-b) < 35)).sum(axis=0) >= 2)
+        if len(gold) < 3:
+            return edge
+        # Require more than one bright column. Leave a small margin
+        # for the antialiased edge of the first letter, also on wrapped rows.
+        after = white[white > gold[-1]]
+        if len(after) < 2 or after[0] - gold[-1] > h:
+            return edge
+        return ox + start + max(int(gold[-1])+2, int(after[0])-max(3, h//5))
 
     def match_rows(self, rows, shape, image, ox, oy, span):
         # Filter before joining OCR lines so adjacent keys cannot form a dialogue prefix.
@@ -639,6 +663,8 @@ class Reader(threading.Thread):
         if speaker_edge is None and lines:
             speaker_edge = self.name_boundary(image, lines[0][1], ox, oy)
         if speaker_edge is not None and speaker_edge < ox + image.shape[1] - 72:
+            if lines:
+                speaker_edge = self.speech_start(image, lines[0][1], speaker_edge, ox, oy)
             # Make the speaker boundary the actual left limit of the window.
             image = image[:, speaker_edge-ox:]
             ox = speaker_edge
@@ -826,6 +852,13 @@ class Reader(threading.Thread):
                 if (self.showing and points is not None and not self.choices
                         and started - last_check < .23 and self.still_visible(image, points)):
                     continue
+                # Discard vanished lettering before waiting for the next OCR pass.
+                if self.showing and points is not None and not self.still_visible(image, points):
+                    hidden = (visible, time.monotonic())
+                    visible = points = missing_since = None
+                    confirm_return = False
+                    self.emit([])
+                    self.retry_ocr.set()
                 last_check = started
                 found = self.read_frame(engine, image, ox, oy, generation)
                 if self.stopped.is_set() or generation != self.generation:
@@ -869,7 +902,7 @@ class Reader(threading.Thread):
                             missing_since = None
                             continue
                         if missing_since is None:
-                            missing_since = now
+                            missing_since = now - (time.perf_counter() - started)
                         # End promptly if we have visual evidence that the line
                         # vanished. Without it, tolerate a longer OCR gap.
                         grace = .22 if points is not None else MISS_GRACE
@@ -1011,7 +1044,7 @@ class Bubbles:
             if getattr(self, "anchor", None):
                 x, y = self.anchor
                 w = min(max(w, self.last_bounds[2]), x2-x)
-                h = min(max(h, self.last_bounds[3]), y2-y)
+                h = min(max(h, self.last_bounds[3], bottom-y+4), y2-y)
             self.last_bounds = (x, y, w, h)
             canvas.configure(width=w, height=h)
             canvas.coords(label, px, py)
@@ -1033,7 +1066,7 @@ class Bubbles:
         # Carry only brief interjections, never a full previous paragraph.
         if len(old) > 55 or len(old.split()) > 9:
             return ""
-        reading_time = 1.8
+        reading_time = .5
         if (duration >= reading_time or key(text).startswith(key(old))
                 or next_src.startswith(src) or src.startswith(next_src)
                 or (src in self.choice_sources and self.choices)
@@ -1041,6 +1074,12 @@ class Bubbles:
                 or (fraction < 1 and (duration < .35 or src[:5] == next_src[:5]))):
             return ""
         return old + "\n"
+
+    def clear_history(self, history, source):
+        if self.shown and self.previous_line == history and self.shown[0][0][1] == source:
+            self.previous_line = ""
+            text = self.shown[0][0][0]
+            self.pool[0][1].itemconfigure("translation", text=text[:self.progress[source]])
 
     def show(self, found):
         # A late OCR result from before the menu opened must never replace
@@ -1062,8 +1101,17 @@ class Bubbles:
             # Left/top of the crop change with the measured name and choice
             # rows. Its bottom right stays fixed until the game window moves.
             if len(new) == len(old) == 8 and old[2:4] == new[2:4]:
-                # OCR measures only the letters already revealed. Keep the
-                # initial layout through the final frame, including line wraps.
+                # Extend downwards when the game reveals another wrapped row.
+                # Preserve the word timer, first letter and window origin.
+                if self.last_bounds and new[7] > old[7] and new[7]+4 > self.last_bounds[1]+self.last_bounds[3]:
+                    row, _, size = self.shown[0]
+                    box = (*old[:7], new[7])
+                    self.shown = [(row, box, size)]
+                    self.anchor = self.last_bounds[:2]
+                    win, canvas = self.pool[0]
+                    text, src, _ = row
+                    self.draw(win, canvas, self.previous_line + text, box, size)
+                    canvas.itemconfigure("translation", text=self.previous_line + text[:self.progress[src]])
                 return
         elif found and found[0][0][2] < 1 and len(found[0][1]) == 8:
             row, box, line_h = found[0]
@@ -1092,14 +1140,18 @@ class Bubbles:
                 old_src, new_src = old_row[1], row[1]
                 same_start = old_src.startswith(new_src) or new_src.startswith(old_src)
                 same_line = abs(old_box[5]-new_box[5]) <= max(old_h, new_h)
-                growing = same_line and (old_row[2] < 1 or row[2] < 1 or
-                                         (new_box[6] >= old_box[6] and abs(new_box[4]-old_box[4]) <= 2*old_h))
                 if same_line and row[2] < 1 and old_src.startswith(new_src) and len(old_src) > len(new_src) >= 5:
                     # A dropped suffix is not a new line. Avoid restarting the
                     # typewriter on a shorter match from the same words.
                     return
-                keep_anchor = same_start or (growing and (old_row[2] < 1 or row[2] < 1))
+                # A new prediction on the same baseline may belong to a
+                # different speaker. Only pin matching dialogue prefixes.
+                keep_anchor = same_start
         self.previous_line = self.carry_over(found)
+        if self.previous_line:
+            old_source = self.shown[0][0][1]
+            remaining = self.reveals[old_source][0] + .5 - time.monotonic()
+            self.root.after(max(1, round(remaining*1000)), self.clear_history, self.previous_line, found[0][0][1])
         self.anchor = self.last_bounds[:2] if keep_anchor and not self.previous_line else None
         # Geometry may change when choices appear. OCR completeness must
         # neither restart nor fast-forward the independent word timer.

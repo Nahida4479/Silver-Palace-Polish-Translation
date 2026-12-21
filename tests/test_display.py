@@ -124,6 +124,20 @@ class DisplayTest(unittest.TestCase):
         self.assertEqual({call.args[0].split("+",1)[1] for call in win.geometry.call_args_list}, {"400+537"})
         self.assertEqual(bubbles.previous_line, "")
 
+    @patch("app.bubble_style.paint")
+    def test_new_partial_dialogue_uses_its_own_speaker_boundary(self, paint):
+        with patch("sys.platform", "win32"):
+            bubbles = subtitles.Bubbles(Mock(), "Sans")
+        win, canvas = Mock(), Mock()
+        bubbles.make = Mock(return_value=(win, canvas))
+        bubbles.left_down = Mock(return_value=False)
+        canvas.bbox.return_value = (10, 5, 490, 38)
+        for left, text, src in ((333, "Poprzednia kwestia", "previousline"),
+                                (301, "W fabryce utworzono przychodnię.", "thefactory")):
+            box = (left, 490, 1400, 710, left, 550, 950, 575)
+            bubbles.show([((text, src, .5), box, 20)])
+            self.assertEqual(bubbles.last_bounds[0], left)
+
     def test_no_long_paragraph_above_new_question(self):
         with patch("sys.platform","win32"):
             bubbles = subtitles.Bubbles(Mock(),"Sans")

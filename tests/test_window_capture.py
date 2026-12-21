@@ -243,6 +243,27 @@ class CaptureTest(unittest.TestCase):
             self.assertLessEqual(box[0], 320)
             self.assertEqual(box[4:], (box[0], 520, 930, 565))
 
+    def test_detective_label_overshoots_both_white_lines(self):
+        r = self.reader
+        first = "The factory established an infirmary, with Dr Romme taking care of"
+        r.matcher = subtitles.Matcher([(first + " the workers.", "W fabryce utworzono przychodnię.")])
+        frame = np.zeros((220, 1500, 4), dtype=np.uint8)
+        frame[90:108, 23:294:3, :3] = (85, 180, 210)
+        frame[90:108, 305:1200:2, :3] = 235
+        frame[122:140, 305:460:2, :3] = 235
+        for scale in (1, 2):
+            def row(text, x, y, end):
+                return text, (80+x/scale, 420+y/scale, 80+end/scale, 420+(y+22)/scale)
+            speech = row(first, 333, 88, 1200)
+            for rows in ([row("Nahida4479 | Detective:", 23, 88, 330), speech],
+                         [speech], [row("Nahida4479 | Detective: "+first, 23, 88, 1200)]):
+                result = r.match_rows(rows+[row("the workers.", 305, 120, 460)],
+                                      frame[::scale, ::scale].shape, frame, 80, 420, (80,1580))
+                box = result[0][1]
+                self.assertEqual(box[0], box[4], rows)
+                self.assertTrue(294 <= box[0]-80 < 305, box)
+                self.assertGreaterEqual(box[7], 420+140)
+
     def test_scaled_dialogue_reserves_speaker_and_covers_both_lines(self):
         r = self.reader
         r.matcher = subtitles.Matcher([("Seriously? I cannot believe it.", "Serio? Nie wierzę.")])
