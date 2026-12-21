@@ -248,22 +248,36 @@ class GameWindow:
         except subprocess.TimeoutExpired:
             return None
         if out.returncode != 0:
+            self.explain("xdotool nie widzi aktywnego okna. Na Waylandzie widać tylko okna XWayland: "
+                         + (out.stderr.strip() or f"kod {out.returncode}"))
             return False
         lines = out.stdout.splitlines()
         if len(lines) < 2:
+            self.explain(f"xdotool nie podał PID aktywnego okna: {out.stdout.strip()!r}")
             return False
         geo = dict(line.split("=", 1) for line in lines[1:] if "=" in line)
         try:
+            pid = int(lines[1])
             if self.is_game(lines[0]):
-                if not game_process.owns_game(int(lines[1]), self.game_dir):
+                if not game_process.owns_game(pid, self.game_dir):
+                    self.explain(f"Okno {lines[0]!r} (PID {pid}, {game_process.describe(pid)}) nie należy do procesu gry.")
                     return False
-            elif not self.gamescope(int(lines[1])):
+            elif not self.gamescope(pid):
+                self.explain(f"Aktywne okno {lines[0]!r} (PID {pid}, {game_process.describe(pid)}) to nie gra"
+                             + (" ani gamescope z grą w środku." if not game_process.is_gamescope(pid)
+                                else ". To gamescope, ale nie znalazłem w nim procesu gry."))
                 return False
+            self.explain(f"Gra: okno {lines[0]!r}, PID {pid}.")
             self.window = int(geo["WINDOW"], 0)
             x, y, w, h = (int(geo[k]) for k in ("X", "Y", "WIDTH", "HEIGHT"))
         except (KeyError, ValueError):
             return None
         return (x, y, w, h) if w > 64 and h > 64 else False
+
+    def explain(self, reason):
+        if DEBUG and reason != getattr(self, "reason", None):
+            self.reason = reason
+            print("OKNO GRY: " + reason, flush=True)
 
     def gamescope(self, pid):
         """The game started with gamescope appears as a gamescope window."""

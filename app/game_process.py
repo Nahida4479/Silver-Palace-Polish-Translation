@@ -57,6 +57,13 @@ def owns_game(pid, game_dir=None):
         return False
 
 
+def describe(pid):
+    try:
+        return os.readlink(f"/proc/{pid}/exe")
+    except OSError as error:
+        return f"brak dostępu do /proc/{pid}: {error.strerror}"
+
+
 def is_gamescope(pid):
     try:
         return Path(os.readlink(f"/proc/{pid}/exe")).name.startswith("gamescope")
