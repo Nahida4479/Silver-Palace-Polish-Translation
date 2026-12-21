@@ -3,8 +3,6 @@ import ctypes as c
 import os
 import subprocess
 import sys
-import tempfile
-from pathlib import Path
 
 
 def desktop_env():
@@ -18,23 +16,79 @@ def desktop_env():
     return env
 
 
-def spectacle(width, height):
-    import numpy as np
-    from PIL import Image
+class Portal:
+    """One bounded shared frame. The producer waits for the next request."""
 
-    with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "game.png"
+    def __init__(self, window, width, height, left, top):
+        import mmap
+        from app.theme import asset
+        self.window = window
+        self.size = width, height
+        self.shape = (height-top, width-left, 4)
+        self.pending = False
+        fd = os.memfd_create("sp-capture")
         try:
-            subprocess.run(["spectacle", "-b", "-n", "-a", "-e", "-S", "-o", str(path)],
-                           env=desktop_env(), capture_output=True, timeout=10, check=True)
-        except FileNotFoundError as exc:
-            raise ValueError("Brak Spectacle. Sprawdź obsługę XComposite lub zainstaluj Spectacle w KDE.") from exc
-        except subprocess.TimeoutExpired as exc:
-            raise ValueError("Spectacle nie odpowiedział podczas przechwytywania okna gry.") from exc
-        with Image.open(path) as image:
-            if image.size != (width, height):
-                image = image.resize((width, height))
-            return np.frombuffer(image.convert("RGB").tobytes("raw", "BGRX"), dtype=np.uint8).reshape(height, width, 4)
+            os.ftruncate(fd, (height-top)*(width-left)*4)
+            self.frame = mmap.mmap(fd, 0)
+            self.process = subprocess.Popen(
+                ["/usr/bin/python3", "-I", str(asset("portal_capture.py")),
+                 *map(str, (fd, width, height, left, top))],
+                env=desktop_env(), pass_fds=(fd,), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        finally:
+            os.close(fd)
+
+    def grab(self, stopped):
+        import numpy as np
+        import select
+        import time
+
+        try:
+            if not self.pending:
+                self.process.stdin.write("frame\n")
+                self.pending = True
+                self.deadline = time.monotonic() + 120
+            while not stopped.is_set():
+                if time.monotonic() >= self.deadline:
+                    raise ValueError("Upłynął czas wyboru okna gry w KDE.")
+                if select.select([self.process.stdout], [], [], .15)[0]:
+                    status = self.process.stdout.readline().strip()
+                    self.pending = False
+                    if status == "wait":
+                        return None
+                    if status == "ok":
+                        return np.ndarray(self.shape, dtype=np.uint8, buffer=self.frame).copy()
+                    if status.startswith("error "):
+                        raise ValueError("PipeWire: " + status[6:])
+                    break
+        except BrokenPipeError:
+            pass
+        if not stopped.is_set():
+            raise ValueError("Nie udało się uruchomić PipeWire. Sprawdź GStreamer, PyGObject i portal KDE.")
+
+    def pause(self):
+        try:
+            self.process.stdin.write("pause\n")
+        except BrokenPipeError:
+            pass
+
+    def close(self):
+        p = self.process
+        try:
+            p.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            p.wait(timeout=.5)
+        except subprocess.TimeoutExpired:
+            p.terminate()
+            try:
+                p.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+        p.stdout.close()
+        self.frame.close()
 
 
 class Composite:

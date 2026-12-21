@@ -332,7 +332,7 @@ def game_sources(paks):
         return _sources[signature]
 
 
-def subtitle_pairs():
+def subtitle_pairs(choices=None):
     """Use the bundled OCR index even on the first launch without readable game files."""
     path = bundle_path()
     if not path.is_file():
@@ -349,8 +349,15 @@ def subtitle_pairs():
     for ident, record in entries.items():
         table, id_ = ident.split(":", 1)
         entry = tables.get(table, {}).get(id_)
-        if entry and entry[0] == record[0]:
-            pairs.append((record[2] if female and len(record) > 2 else record[1], entry[1]))
+        if not entry or entry[0] != record[0]:
+            continue
+        source = record[2] if female and len(record) > 2 else record[1]
+        # Response labels have their own index; never predict speech from them.
+        if table.startswith("c_scenario") and re.fullmatch(r"\d+8(?:0[1-9]|[1-9]\d)", id_):
+            if choices is not None:
+                choices.append((source, entry[1]))
+        else:
+            pairs.append((source, entry[1]))
     return pairs
 
 

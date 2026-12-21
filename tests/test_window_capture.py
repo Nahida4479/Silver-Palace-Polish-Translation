@@ -1,15 +1,12 @@
 import os
 import queue
-import subprocess
 import sys
 import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
-from PIL import Image
 
 from app import subtitles, window_capture
-from app.main import friendly
 
 
 class CaptureTest(unittest.TestCase):
@@ -20,7 +17,7 @@ class CaptureTest(unittest.TestCase):
         self.rect = (30, 70, 180, 90)
 
     @patch("sys.platform", "linux")
-    @patch.object(window_capture, "spectacle")
+    @patch.object(window_capture, "Portal")
     @patch.object(window_capture, "Composite")
     def test_overlay_stays_visible_and_connection_is_reused(self, composite, fallback):
         image = np.full((90, 180, 4), 35, dtype=np.uint8)
@@ -30,7 +27,7 @@ class CaptureTest(unittest.TestCase):
             frame, origin = self.reader.grab(None, self.rect)
             self.assertIs(frame, image)
             self.assertEqual(origin, (55, 128))
-            composite.return_value.grab.assert_called_with(129, 26, 25, 58)
+            composite.return_value.grab.assert_called_with(129, 32, 25, 58)
         composite.assert_called_once_with(17)
         self.reader.close_capture()
         composite.return_value.close.assert_called_once()
@@ -38,39 +35,67 @@ class CaptureTest(unittest.TestCase):
         self.blank.assert_not_called()
 
     @patch("sys.platform", "linux")
-    @patch.object(window_capture, "spectacle")
+    @patch.object(window_capture, "Portal")
     @patch.object(window_capture, "Composite")
     def test_black_frame_and_focus_change(self, composite, fallback):
         frame = np.zeros((90, 180, 4), dtype=np.uint8)
         frame[:, :, 3] = 255
         composite.return_value.grab.return_value = frame
-        self.reader.game.poll = Mock(side_effect=[self.rect, False])
-        fallback.return_value = frame
-        self.assertEqual(self.reader.grab(None, self.rect)[0].shape, (26, 129, 4))
-        self.assertIsNone(self.reader.grab(None, self.rect))
-        self.assertEqual(fallback.call_count, 2)
+        for _ in range(4):
+            self.assertIs(self.reader.grab(None, self.rect)[0], frame)
+        fallback.assert_not_called()
         composite.assert_called_once()
         self.blank.assert_not_called()
 
-    def test_spectacle_active_window_and_frozen_env(self):
-        def capture(cmd, **kwargs):
-            self.assertIn("-a", cmd)
-            self.assertNotIn("-f", cmd)
-            self.assertEqual(kwargs["env"]["LD_LIBRARY_PATH"], "/system")
-            Image.new("RGB", (4, 2), "red").save(cmd[-1])
+    @patch("sys.platform", "linux")
+    @patch.object(window_capture, "Portal")
+    @patch.object(window_capture, "Composite", side_effect=OSError("X11"))
+    def test_repeated_failure_opens_one_stream(self, composite, portal):
+        r = self.reader
+        r.game.poll = Mock(side_effect=[self.rect, self.rect, False])
+        portal.return_value.grab.return_value = np.ones((32,129,4), dtype=np.uint8)
+        self.assertIsNone(r.grab(None, self.rect))
+        self.assertIsNone(r.grab(None, self.rect))
+        for _ in range(2):
+            self.assertEqual(r.grab(None, self.rect)[0].shape, (32,129,4))
+        self.assertIsNone(r.grab(None, self.rect))
+        portal.assert_called_once_with(17, 180, 90, 25, 58)
+        r.close_portal()
+        portal.return_value.close.assert_called_once()
 
+    def test_frozen_env_uses_system_libraries(self):
         with patch.object(sys, "frozen", True, create=True), patch.dict(os.environ, {
             "LD_LIBRARY_PATH": "/bundle", "LD_LIBRARY_PATH_ORIG": "/system"
-        }), patch.object(subprocess, "run", side_effect=capture):
-            frame = window_capture.spectacle(2, 1)
-            self.assertEqual(frame.shape, (1, 2, 4))
-            self.assertEqual(frame[0, 0, :3].tolist(), [0, 0, 255])
+        }):
+            self.assertEqual(window_capture.desktop_env()["LD_LIBRARY_PATH"], "/system")
             self.assertEqual(os.environ["LD_LIBRARY_PATH"], "/bundle")
 
-    def test_capture_error_is_not_a_pak_error(self):
-        message = friendly(subprocess.CalledProcessError(1, ["spectacle", "-a"]))
-        self.assertIn("Spectacle", message)
-        self.assertNotIn("pak", message.lower())
+    def test_glyphs_survive_background_changes(self):
+        image = np.zeros((90, 180, 4), dtype=np.uint8)
+        image[42:60, 45:138:6, :3] = 238
+        points = self.reader.glyphs(image, (0,0,180,90,45,42,138,60), 0, 0)
+        image[:35] = 255
+        self.assertTrue(self.reader.still_visible(image, points))
+        image[42:60] = 0
+        self.assertFalse(self.reader.still_visible(image, points))
+
+    def test_unreadable_frames_keep_visible_dialogue(self):
+        r = self.reader
+        r.jobs = queue.Queue()
+        r.load_engine = Mock()
+        image = np.zeros((90, 180, 4), dtype=np.uint8)
+        image[42:60, 45:138:6, :3] = 238
+        first = [(("Pierwsza", "first", 1), (0,0,180,90,45,42,138,60), 20)]
+        second = [(("Druga", "second", 1), (0,0,180,90,45,42,138,60), 20)]
+        r.read = Mock(side_effect=[first, [], [], second])
+        for _ in range(4):
+            r.jobs.put((0, image, (0, 0)))
+        r.on_text.side_effect = lambda text: r.stop() if text == second else None
+        with patch("app.subtitles.time.monotonic", side_effect=[0, 1, 5, 6]), \
+                patch("app.subtitles.time.perf_counter", side_effect=[0,0,1,5,6,6]):
+            r.ocr_loop()
+        r.on_error.assert_not_called()
+        self.assertEqual([call.args[0] for call in r.on_text.call_args_list], [first, second])
 
     def test_dialogue_area_skips_side_controls(self):
         r = self.reader
@@ -87,12 +112,138 @@ class CaptureTest(unittest.TestCase):
         result = r.read(engine, image, x, y, (x, x+image.shape[1]))
         self.assertEqual([item[0][0] for item in result], ["Serio?"])
         engine.return_value = ([line(510, 480, "Enter")], None)
+        self.assertEqual(r.read(engine, image, x, y, (x, x+image.shape[1])), [])
+        engine.return_value = ([line(510, 480, "Enter!")], None)
         next_line = r.read(engine, image, x, y, (x, x+image.shape[1]))
         self.assertEqual(next_line[0][0][0], "Wejdź")
         self.assertEqual(next_line[0][1][:4], result[0][1][:4])
         self.assertEqual(next_line[0][1][4:], (510, 480, 570, 500))
 
-    def test_scaled_dialogue_covers_speaker_and_both_lines(self):
+    def test_menu_and_list_are_not_speech(self):
+        r = self.reader
+        r.matcher = subtitles.Matcher([("reply", "Odpowiedz."), ("try again later", "Spróbuj później."),
+                                       ("ashley", "Ashley!"), ("edgar williams is here", "Edgar jest tutaj."),
+                                       ("seriously", "Serio?")])
+        image = np.zeros((180, 800, 4), dtype=np.uint8)
+
+        def read(*labels):
+            rows = [([[300, y], [500, y], [500, y+18], [300, y+18]], label)
+                    for y, label in zip(range(30, 180, 30), labels)]
+            return r.read(Mock(return_value=(rows, None)), image, 0, 0, (0, 800))
+
+        for label in ("Reply", "[Reply]", "Try Again", "Retry", "Try again...", "Ashley", "Edgar Williams"):
+            with self.subTest(label=label):
+                self.assertEqual(read(label), [])
+        self.assertEqual(read("Ashley", "Edgar Williams"), [])
+        self.assertEqual(read("Cancel", "Seriously?", "Confirm"), [])
+        self.assertTrue(r.menu_visible)
+        self.assertEqual(read("Ashley!")[0][0][0], "Ashley!")
+        self.assertFalse(r.menu_visible)
+
+    def test_modal_clears_previous_bubble_on_first_frame(self):
+        r = self.reader
+        r.matcher = subtitles.Matcher([("reply", "Odpowiedz.")])
+        r.showing = True
+        rows = [([[100, 40], [200, 40], [200, 60], [100, 60]], t)
+                for t in ("Cancel", "Reply", "Confirm")]
+        r.load_engine = Mock(return_value=Mock(return_value=(rows, None)))
+        r.jobs.put((0, np.zeros((180, 800, 4), dtype=np.uint8), (0, 0)))
+        r.on_text.side_effect = lambda _: r.stop()
+        r.jobs.get = Mock(side_effect=[r.jobs.get_nowait()])
+        r.ocr_loop()
+        r.on_error.assert_not_called()
+        r.on_text.assert_called_once_with([])
+
+    def test_hp_key_icons_cannot_predict_williams(self):
+        r = self.reader
+        spoken = "E. W... Edgar Williams."
+        r.matcher = subtitles.Matcher([("e w edgar williams", spoken), ("seriously", "Serio?")])
+        image = np.zeros((180, 800, 4), dtype=np.uint8)
+
+        def row(text, x, y):
+            return ([[x, y], [x+50, y], [x+50, y+20], [x, y+20]], text)
+
+        def read(*rows):
+            return r.read(Mock(return_value=(rows, None)), image, 0, 0, (0, 800))
+
+        for icon in ("(E)", "E.", "E!", "[E]", "E-W", "E.W...", "E W Ed..."):
+            with self.subTest(icon=icon):
+                self.assertEqual(read(row(icon, 660, 130)), [])
+                self.assertEqual(r.matcher.cursor, -1)
+        self.assertIsNone(r.matcher.find("E.", early=True))
+        self.assertEqual(read(row("Seriously?", 370, 60), row("(E)", 660, 130))[0][0][0], "Serio?")
+        self.assertEqual(read(row(spoken, 370, 60))[0][0][0], spoken)
+
+    def test_cinematic_word_without_period_and_second_scan(self):
+        r = self.reader
+        r.matcher = subtitles.Matcher([("checkmate", "Szach-mat."), ("Ashley", "Ashley!")])
+        image = np.zeros((300, 800, 4), dtype=np.uint8)
+        def row(y, text):
+            return ([[340, y], [460, y], [460, y+20], [340, y+20]], text)
+        engine = Mock(return_value=([row(245, "Checkmate")], None))
+        result = r.read(engine, image, 10, 500, (10, 810))
+        self.assertEqual(result[0][0][0], "Szach-mat.")
+        engine.assert_called_once()
+        engine = Mock(side_effect=[([], None), ([row(104, "Checkmate")], None)])
+        result = r.read(engine, image, 10, 500, (10, 810))
+        self.assertEqual(result[0][0][0], "Szach-mat.")
+        self.assertEqual(result[0][1][4:], (380, 750, 440, 760))
+        engine = Mock(side_effect=[([(row(120, "Ashley"))], None), ([], None)])
+        self.assertEqual(r.read(engine, image, 10, 500, (10, 810)), [])
+
+    def test_cinematic_caption_near_bottom_triggers_ocr(self):
+        r = self.reader
+        r.matcher = subtitles.Matcher([("ashley what why", "Ashley, co… Dlaczego…?")])
+        x, y, right, bottom = r.dialogue_bounds(897, 674)
+        self.assertGreater(bottom, 660)
+        image = np.zeros((bottom-y, right-x, 4), dtype=np.uint8)
+        before = r.thumb(image)
+        image[637-y:660-y, 412-x:666-x, :3] = 255
+        self.assertTrue(r.changed(before, r.thumb(image)))
+        points = [[a-x, b-y] for a, b in [(412, 637), (666, 637), (666, 660), (412, 660)]]
+        engine = Mock(return_value=([(points, "Ashley, what... Why...?")], None))
+        result = r.read(engine, image, x, y, (x, right))
+        self.assertEqual(result[0][0][0], "Ashley, co… Dlaczego…?")
+
+    def test_only_speech_below_choices_is_displayed(self):
+        r = self.reader
+        speech = "Thank you for all you've done. For all us workers, us pitiable ants."
+        r.matcher = subtitles.Matcher([("Invite.", "Zaproś."), ("Express doubt.", "Wyrazić wątpliwości."),
+                                       (speech, "Dziękujemy za wszystko.")])
+        image = np.zeros((480, 1920, 4), dtype=np.uint8)
+        choices = [([[680, y], [830, y], [830, y+20], [680, y+20]], label)
+                   for y, label in [(30, "Invite."), (90, "Express doubt.")]]
+        line = ([[100, 145], [850, 145], [850, 168], [100, 168]], speech)
+        engine = Mock(return_value=(choices + [line], None))
+        result = r.read(engine, image, 120, 600, (120, 2040))
+        self.assertEqual([row[0][0] for row in result], ["Dziękujemy za wszystko."])
+        self.assertGreater(result[0][1][1], 600 + 2 * 110)
+        self.assertEqual(result[0][1][4:], (320, 890, 1820, 936))
+        engine.return_value = (choices, None)
+        self.assertEqual(r.read(engine, image, 120, 600, (120, 2040)), [])
+        self.assertTrue(r.menu_visible)
+
+    def test_front_carriage_voice_and_wrapped_speech(self):
+        r = self.reader
+        first = "Those boxes give me the creeps. If you're so eager, you go do it. I'm"
+        r.matcher = subtitles.Matcher([(first + " staying put.", "Te pudła…"),
+                                       ("Staying put is the safer option.", "Pozostanie…")])
+        def row(text, x, y, end):
+            return ([[x,y],[end,y],[end,y+18],[x,y+18]], text)
+        frame = np.zeros((220, 900, 4), dtype=np.uint8)
+        frame[100:118, 45:230, :3] = (85, 180, 210)
+        frame[100:118, 240:850, :3] = 235
+        for start in ([row("Front Carriage Voice:", 45, 100, 230), row(first, 240, 100, 850)],
+                      [row("Front Carriage Voice: "+first, 45, 100, 850)]):
+            engine = Mock(return_value=(start+[row("staying put.", 360, 127, 535)], None))
+            result = r.read(engine, frame, 80, 420, (80, 980))
+            self.assertEqual(result[0][0][0], "Te pudła…")
+            box = result[0][1]
+            self.assertGreaterEqual(box[0], 310)
+            self.assertLessEqual(box[0], 320)
+            self.assertEqual(box[4:], (box[0], 520, 930, 565))
+
+    def test_scaled_dialogue_reserves_speaker_and_covers_both_lines(self):
         r = self.reader
         r.matcher = subtitles.Matcher([("Seriously? I cannot believe it.", "Serio? Nie wierzę.")])
         image = np.zeros((400, 1920, 4), dtype=np.uint8)
@@ -101,7 +252,9 @@ class CaptureTest(unittest.TestCase):
             ([[250, 90], [650, 90], [650, 110], [250, 110]], "I cannot believe it.")
         ], None))
         result = r.read(engine, image, 120, 600, (120, 2040))
-        self.assertEqual(result[0][1][4:], (320, 720, 1720, 820))
+        box = result[0][1]
+        self.assertGreater(box[0], 320)
+        self.assertEqual(box[4:], (box[0], 720, 1720, 820))
 
     def test_progress_counter_cannot_predict_dialogue(self):
         r = self.reader
@@ -129,7 +282,7 @@ class CaptureTest(unittest.TestCase):
         engine.return_value = ([word("Jump!", 360)], None)
         self.assertEqual(r.read(engine, image, 0, 0, (0, 800))[0][0][0], "Skacz!")
 
-    def test_full_line_visible_immediately_and_small_jitter_ignored(self):
+    def test_word_animation_ignores_full_ocr_and_small_jitter(self):
         with patch("sys.platform", "win32"):
             bubbles = subtitles.Bubbles(Mock(), "Sans")
         win, canvas = Mock(), Mock()
@@ -138,11 +291,169 @@ class CaptureTest(unittest.TestCase):
         bubbles.left_down = Mock(return_value=False)
         text = ("To jest cały dialog.", "complete", 1.0)
         bubbles.show([(text, (230, 444, 860, 510), 22)])
-        canvas.itemconfigure.assert_called_with("translation", text=text[0])
+        canvas.itemconfigure.assert_called_with("translation", text="To")
         bubbles.show([(text, (232, 445, 861, 509), 22)])
         bubbles.draw.assert_called_once()
         win.withdraw.assert_not_called()
-        bubbles.root.after.assert_not_called()
+        bubbles.root.after.assert_called_once()
+        start, ends, delay = bubbles.reveals["complete"]
+        with patch("app.subtitles.time.monotonic", return_value=start+1.1*delay):
+            bubbles.animate()
+            canvas.itemconfigure.assert_called_with("translation", text="To jest")
+        bubbles.left_down.return_value = True
+        bubbles.animate()
+        canvas.itemconfigure.assert_called_with("translation", text=text[0])
+        self.assertIsNone(bubbles.timer)
+
+    def test_factory_never_appended_when_button_recognition_flickers(self):
+        r = self.reader
+        speech = "Master Detective, what does this safe represent?"
+        question = "Mistrzu detektywie, co symbolizuje ten sejf?"
+        r.matcher = subtitles.Matcher([(speech, question), ("A factory.", "Fabryka.")],
+                                      choices=[("A bank.", "Bank."), ("A factory.", "Fabryka.")])
+        frame = np.zeros((200,900,4), dtype=np.uint8)
+        line = ([[180,135],[780,135],[780,160],[180,160]],"Ashley | Assistant: "+speech)
+        option = ([[525,40],[630,40],[630,60],[525,60]],"A factory.")
+        for rows in ([line], [option,line], [line], [option,line]):
+            result = r.read(Mock(return_value=(rows,None)),frame,0,0,(0,900))
+            self.assertEqual(result[0][0][0],question)
+        hits = [(("Fabryka.", "afactory", 1), (525,40,630,60),20),
+                ((question, "masterdetective", 1), (350,135,780,160),25)]
+        self.assertEqual(r.panel(hits,frame,0,0)[0][0][0],question)
+
+    def test_five_choices_are_separate_from_identical_spoken_line(self):
+        r = self.reader
+        options = [("The key was copied.", "Skopiowano klucz."),
+                   ("The rich man lied.", "Bogacz skłamał."),
+                   ("The silver leaked out.", "Srebro wyciekło."),
+                   ("The safe door had a secret compartment.", "Skrytka."),
+                   ("A magic box.", "Magiczne pudełko.")]
+        r.matcher = subtitles.Matcher([("A magic box?", "Magiczne pudełko?"),
+                                       ("Who stole the silver?", "Kto ukradł srebro?")], choices=options)
+        def row(text, x, y, width):
+            return ([[x,y],[x+width,y],[x+width,y+20],[x,y+20]], text)
+        img = np.zeros((606,1519,4), dtype=np.uint8)
+        labels = [row(t,160,y,230) for t,y in (
+            ("The key was copied.",90), ("The rich man lied.",190),
+            ("The silver leaked out.",290), ("The safe door had a secret",390),
+            ("compartment.",415), ("A magic box.",510))]
+        engine = Mock(side_effect=[(labels, None), ([row("Who stole the silver?",340,65,278)], None)])
+        result = r.read_frame(engine,img,97,115,0)
+        self.assertEqual(len(r.choices), 5)
+        self.assertEqual(r.choices[-1][0], "Magiczne pudełko.")
+        self.assertEqual(result[0][0][0], "Kto ukradł srebro?")
+        self.assertGreater(result[0][1][1], r.choices[-1][2])
+        # A stale/failed side scan must not leak the duplicate into the panel.
+        r.choices = ()
+        side = row("A magic box.", 610, 30, 130)
+        dialogue = row("Who stole the silver?", 290, 135, 250)
+        engine = Mock(return_value=([side,dialogue],None))
+        out = r.read(engine, img[:220,:900], 0,0,(0,900))
+        self.assertEqual(out[0][0][0], "Kto ukradł srebro?")
+        engine.return_value = ([row("A magic box?", 380, 135, 130)],None)
+        self.assertEqual(r.read(engine,img[:220,:900],0,0,(0,900))[0][0][0],"Magiczne pudełko?")
+
+    def test_ashley_does_not_replace_deduction_or_move_bubble(self):
+        r = self.reader
+        r.matcher = subtitles.Matcher([("Ashley.", "Ashley."),
+                                       ("An immaculate deduction.", "Nieskazitelna dedukcja.")])
+        frame = np.zeros((210,800,4),dtype=np.uint8)
+        frame[90:112,100:296:3,:3] = (85,190,228)
+        frame[90:112,317:605:3,:3] = 235
+        def row(left,right,label):
+            return ([[left,88],[right,88],[right,115],[left,115]],label)
+        name = row(98,185,"Ashley.")
+        role = row(192,300,"Assistant:")
+        speech = row(315,606,"An immaculate deduction.")
+        merged = row(98,606,"Ashley | Assistant: An immaculate deduction.")
+        with patch("sys.platform","win32"):
+            bubbles = subtitles.Bubbles(Mock(), "Sans")
+        win, canvas = Mock(), Mock()
+        bubbles.make = Mock(return_value=(win,canvas))
+        bubbles.left_down = Mock(return_value=False)
+        canvas.bbox.return_value = (7,5,220,28)
+        for rows in ([merged], [name], [name,role,speech], [speech], [name], [merged]):
+            result = r.match_rows(r.lines(rows,keep_speaker=True),frame.shape,frame,0,0,(0,800))
+            if rows == [name]:
+                self.assertEqual(result, [])
+                continue
+            self.assertEqual(result[0][0][0],"Nieskazitelna dedukcja.")
+            bubbles.show(result)
+        win.geometry.assert_called_once()
+        self.assertGreaterEqual(bubbles.last_bounds[0],296)
+        self.assertEqual(bubbles.previous_line,"")
+
+    def test_speaker_role_and_missing_label_keep_original_name(self):
+        r = self.reader
+        r.matcher = subtitles.Matcher([("Who stole the silver?", "Kto ukradł srebro?")])
+        img = np.zeros((200,900,4),dtype=np.uint8)
+        img[93:108,93:280:3,:3] = (85,190,228)
+        speech = ([[300,90],[540,90],[540,110],[300,110]], "Who stole the silver?")
+        for name in ("Ashley | Assistant:", "Azure Assistant", None):
+            rows = [speech]
+            if name:
+                rows.insert(0, ([[90,90],[280,90],[280,110],[90,110]],name))
+            out = r.read(Mock(return_value=(rows,None)),img,0,0,(0,900))
+            self.assertEqual(out[0][0][0], "Kto ukradł srebro?")
+            self.assertGreaterEqual(out[0][1][0],280)
+            self.assertEqual(out[0][1][0],out[0][1][4])
+
+    def test_choice_hover_keeps_three_rows_until_exit(self):
+        r = self.reader
+        options = [("I could say the same to you.", "Tak samo."),
+                   ("What are you doing here?", "Co tu robisz?"),
+                   ("Alive and kicking, as expected...", "W formie.")]
+        r.matcher = subtitles.Matcher([], choices=options)
+        image = np.zeros((720, 1400, 4), dtype=np.uint8)
+        rows = [([[240,y],[470,y],[470,y+20],[240,y+20]], text)
+                for y,(text,_) in zip((130,205,280),options)]
+        engine = Mock(return_value=(rows, None))
+        visible = r.scan_choices(engine, image, 100, 200, 0)
+        self.assertEqual(len(visible), 3)
+        self.assertEqual(visible[1][0], "Co tu robisz?")
+        for _, left, mid, width, size in visible:
+            self.assertGreater(left, 100+int(1400*.43)+470)
+            self.assertLessEqual(left+width, 1500)
+        engine.return_value = ([rows[0], rows[2]], None)
+        self.assertEqual(r.scan_choices(engine, image, 100, 200, 1.2), visible)
+        engine.return_value = ([], None)
+        self.assertEqual(r.scan_choices(engine, image, 100, 200, 1.5), visible)
+        self.assertEqual(r.scan_choices(engine, image, 100, 200, 2.2), ())
+
+    def test_shorter_confirmed_question_wins_with_similar_bright_pixels(self):
+        r = self.reader
+        r.jobs = queue.Queue()
+        r.load_engine = Mock()
+        image = np.zeros((90,180,4),dtype=np.uint8)
+        image[42:60,45:138:6,:3] = 238
+        box = (0,0,180,90,45,42,138,60)
+        first = [(("Zakaz wynoszenia Silverium.", "howeverthecompanyhasastrictban", 1),box,20)]
+        second = [(("Jak więc wydobyły Silverium?", "sohowdidtheygetitout", 1),box,20)]
+        r.read = Mock(side_effect=[first,second])
+        for _ in range(2):
+            r.jobs.put((0,image,(0,0)))
+        r.on_text.side_effect = lambda text: r.stop() if text == second else None
+        with patch("app.subtitles.time.perf_counter",side_effect=[0,0,.3,.3]):
+            r.ocr_loop()
+        r.on_error.assert_not_called()
+        self.assertEqual([c.args[0] for c in r.on_text.call_args_list],[first,second])
+
+    def test_choices_do_not_pin_vanished_subtitle(self):
+        r = self.reader
+        r.jobs = queue.Queue()
+        r.load_engine = Mock()
+        r.choices = (("Surowe Silverium.",130,40,45,12),)
+        image = np.zeros((90,180,4),dtype=np.uint8)
+        image[42:60,45:138:6,:3] = 238
+        line = [(("Kwestia", "speech", 1),(0,0,180,90,45,42,138,60),20)]
+        r.read = Mock(side_effect=[line,[],[]])
+        for frame in (image, np.full_like(image,255), np.full_like(image,255)):
+            r.jobs.put((0,frame,(0,0)))
+        r.on_text.side_effect = lambda text: r.stop() if not text else None
+        with patch("app.subtitles.time.monotonic",side_effect=[0,.17,.42]):
+            r.ocr_loop()
+        r.on_error.assert_not_called()
+        self.assertEqual([c.args[0] for c in r.on_text.call_args_list],[line,[]])
 
     def test_fast_misses_keep_dialogue_until_grace_expires(self):
         r = self.reader
@@ -157,7 +468,7 @@ class CaptureTest(unittest.TestCase):
         for _ in range(7):
             r.jobs.put((0, image, (0, 0)))
         r.on_text.side_effect = lambda text: None if text else r.stop()
-        with patch("app.subtitles.time.monotonic", side_effect=[0, .1, .2, .3, .4, .6, 1.2]):
+        with patch("app.subtitles.time.monotonic", side_effect=[0, .1, .2, .3, .4, 2.6, 3.2]):
             r.ocr_loop()
         r.on_error.assert_not_called()
         self.assertEqual([call.args[0] for call in r.on_text.call_args_list], [first, second, []])
@@ -170,7 +481,7 @@ class CaptureTest(unittest.TestCase):
         line = [(("Pierwsza", "first", 1), (), 20)]
         next_line = [(("Druga", "second", 1), (), 20)]
         readings = [line, [], [], line, [], [], line, [], next_line]
-        times = [0, 3, 3.2, 3.5, 4, 4.8, 4.9, 5, 5.1]
+        times = [0, 3, 3.2, 3.5, 4, 6.8, 6.9, 7, 7.1]
         for _ in readings:
             r.jobs.put((0, image, (0, 0)))
         r.read = Mock(side_effect=readings)

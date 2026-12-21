@@ -47,6 +47,21 @@ class DialogueRuntimeTest(unittest.TestCase):
             self.assertEqual(core.subtitle_pairs(), [("seriously", "Naprawdę?")])
             read.assert_not_called()
 
+    def test_chapter_one_choices_do_not_enter_speech_index(self):
+        table = "c_scenario_chapter001_en"
+        payload = {"tables": {table: {
+            "1330187013": [977045220, "Dziękujemy za wszystko."],
+            "1330187801": [3642326713, "Zaproś."],
+            "1330187802": [1843456434, "Wyrazić wątpliwości."],
+        }}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(core, "bundle_path", return_value=Path(tmp)/"test.json"), \
+                patch.object(core, "female_player", return_value=False):
+            core.bundle_path().write_text(json.dumps(payload))
+            choices = []
+            pairs = core.subtitle_pairs(choices)
+            self.assertEqual([pl for _, pl in choices], ["Zaproś.", "Wyrazić wątpliwości."])
+            self.assertEqual([pl for _, pl in pairs], ["Dziękujemy za wszystko."])
+
     def test_cache_invalidated_on_change(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(core, "game_keys", return_value=[]), \
                 patch.object(gamepak, "english_texts", return_value={("c_scenario_en", 1): "Hi!"}) as extract:

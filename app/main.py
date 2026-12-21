@@ -36,8 +36,6 @@ def friendly(error):
         return "Brak uprawnień do zapisu w folderze gry."
     if isinstance(error, subprocess.CalledProcessError):
         name = Path(error.cmd[0]).name if isinstance(error.cmd, (list, tuple)) else "program zewnętrzny"
-        if name == "spectacle":
-            return f"Spectacle nie przechwycił okna gry (kod {error.returncode}). Sprawdź dostęp do zrzutów w KDE."
         return f"Nie powiodło się uruchomienie polecenia {name} (kod {error.returncode})."
     if isinstance(error, (ValueError, FileNotFoundError)) and not getattr(error, "errno", None):
         return str(error)
@@ -162,7 +160,7 @@ def gui(auto_subtitles=True, probe=None):
             self.after(100, self.pump)
             installed = updater.current()
             if updater.version(installed):
-                self.title(f"{APP_TITLE} · {installed}")
+                self.title(f"{APP_TITLE} · {installed} · Opcje obok")
                 self.after(3000, self.check_app_update)
             self.after_idle(lambda: self.run(self.startup))
             self.after(CHECK_MS, self.tick)
@@ -306,13 +304,14 @@ def gui(auto_subtitles=True, probe=None):
                 owner, result = self.found.get()
                 if owner is self.reader:
                     found = result
+            self.bubbles.show_choices(self.reader.choices if self.reader else ())
             if found is not None:
                 found = found if self.reader else []
                 self.bubbles.show([f for f in found if not f[0][0].startswith(subtitles.MISSING)])
             while not self.blank_requests.empty():
                 hidden, done = self.blank_requests.get()
                 self.bubbles.blank(hidden)
-                self.after(80, done.set) if hidden and self.bubbles.shown else done.set()
+                self.after(80, done.set) if hidden and (self.bubbles.shown or self.bubbles.choices) else done.set()
             if self.painted_enabled != self.enabled:
                 self.painted_enabled = self.enabled
                 self.canvas.itemconfigure(self.subtitles_button["label"], text="Wyłącz napisy" if self.enabled else "Włącz napisy")
@@ -406,7 +405,9 @@ def gui(auto_subtitles=True, probe=None):
                     if request != self.subtitle_request:
                         return
                     try:
-                        matcher = subtitles.Matcher(core.subtitle_pairs(), core.female_player())
+                        choices = []
+                        pairs = core.subtitle_pairs(choices)
+                        matcher = subtitles.Matcher(pairs, core.female_player(), choices)
                         if not matcher.translated:
                             raise ValueError("Brak przetłumaczonych tekstów fabuły dla tej wersji gry.")
                     except Exception as error:
@@ -424,6 +425,7 @@ def gui(auto_subtitles=True, probe=None):
                     self.enabled = False
                     self.set_status("Nie udało się włączyć napisów.")
                 return self.log(friendly(error))
+            self.bubbles.choice_sources = frozenset(matcher.choices)
             if self.reader:
                 self.reader.matcher = matcher
                 self.reader.game.game_dir = self.paks.parent.parent if self.paks else None

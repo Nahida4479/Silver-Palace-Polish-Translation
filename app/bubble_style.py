@@ -41,6 +41,9 @@ def frame(w, h, colors):
     draw = ImageDraw.Draw(image)
     def line(points, color, weight=1):
         draw.line([(round(x*scale), round(y*scale)) for x,y in points], fill=color, width=weight*scale)
+    if h < 64 or w < 90:
+        draw.rectangle((2, 2, w*scale-3, h*scale-3), outline=GOLD, width=scale)
+        return image.resize((w,h), Image.Resampling.LANCZOS)
     for inset, color in [(1, "#76512b"), (3, GOLD), (6, "#b08c54")]:
         d = inset
         line([(d,d),(w-d-1,d),(w-d-1,h-d-1),(d,h-d-1),(d,d)], color)
@@ -48,13 +51,13 @@ def frame(w, h, colors):
     for sy, y in ((1,0), (-1,h-1)):
         for sx, x in ((1,0), (-1,w-1)):
             def motif(points, color):
-                line([(x+sx*u,y+sy*v) for u,v in points], color)
+                line([(x+sx*u*.47,y+sy*v*.47) for u,v in points], color)
             motif([(3,19),(8,15),(10,9),(16,7),(23,3)], LIGHT)
             motif([(5,10),(10,5),(15,10),(10,15),(5,10)], GOLD)
             motif([(8,10),(10,8),(12,10),(10,12),(8,10)], LIGHT)
         c = w//2
-        line([(c-17,y+3*sy),(c-7,y+6*sy),(c,y+11*sy),(c+7,y+6*sy),(c+17,y+3*sy)], GOLD)
-        line([(c-4,y+5*sy),(c,y+2*sy),(c+4,y+5*sy),(c,y+8*sy),(c-4,y+5*sy)], LIGHT)
+        line([(c-17,y+3*sy),(c-7,y+6*sy),(c,y+6*sy),(c+7,y+6*sy),(c+17,y+3*sy)], GOLD)
+        line([(c-4,y+5*sy),(c,y+2*sy),(c+4,y+5*sy),(c,y+6*sy),(c-4,y+5*sy)], LIGHT)
     return image.resize((w,h), Image.Resampling.LANCZOS)
 
 
