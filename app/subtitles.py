@@ -379,6 +379,8 @@ class Reader(threading.Thread):
         return diff.reshape(h // 16, 16, w // 16, 16).mean(axis=(1, 3)).max() >= STILL
 
     def emit(self, found):
+        if DEBUG and (bool(found) or self.showing):
+            print("TŁUMACZENIE: " + (repr(found[0][0][0][:70]) if found else "chowam"), flush=True)
         self.showing = bool(found)
         self.on_text(found)
 
@@ -524,6 +526,13 @@ class Reader(threading.Thread):
             self.close_capture()
             self.portal = window_capture.Portal(self.game.window, width, height, left, top)
         frame = self.portal.grab(self.stopped)
+        if DEBUG and frame is not None:
+            count, since = getattr(self, "frames", (0, time.monotonic()))
+            if count == 0 or time.monotonic() - since >= 5:
+                print(f"OBRAZ: {count + 1} klatek przez PipeWire, ostatnia {frame.shape[1]}x{frame.shape[0]}, "
+                      f"jasność {int(frame[::8, ::8, :3].mean())}", flush=True)
+                count, since = 0, time.monotonic()
+            self.frames = (count + 1, since)
         if frame is None or self.game.poll() != rect or self.game.window != self.active_window:
             return None
         return frame, origin
@@ -1251,6 +1260,10 @@ class Bubbles:
         if not self.hidden and not win.winfo_ismapped():
             win.deiconify()
             win.lift()
+        if DEBUG:
+            win.update_idletasks()
+            print(f"DYMEK: {win.winfo_width()}x{win.winfo_height()}+{win.winfo_rootx()}+{win.winfo_rooty()}, "
+                  f"widoczny={bool(win.winfo_ismapped())}, ukryty={self.hidden}", flush=True)
 
     def show(self, found):
         # A late OCR result from before the menu opened must never replace

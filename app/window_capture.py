@@ -80,7 +80,7 @@ class Portal:
                 ["/usr/bin/python3", "-I", str(asset("portal_capture.py")),
                  *map(str, (fd, width, height, left, top)), *([str(node)] if node is not None else [])],
                 env=desktop_env(), pass_fds=(fd,), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, text=True, bufsize=1)
+                stderr=None if os.environ.get("SPOLSZCZENIE_DEBUG") else subprocess.DEVNULL, text=True, bufsize=1)
         finally:
             os.close(fd)
 
@@ -106,14 +106,21 @@ class Portal:
                     if status == "ok":
                         return np.ndarray(self.shape, dtype=np.uint8, buffer=self.frame).copy()
                     if status.startswith("error "):
-                        raise ValueError("PipeWire: " + status[6:])
+                        raise ValueError(self.missing(status[6:]))
                     break
         except BrokenPipeError:
             pass
         if not stopped.is_set():
-            raise ValueError("Nie udało się odczytać obrazu z gamescope. Zainstaluj GStreamer z wtyczką PipeWire i PyGObject."
+            raise ValueError("Nie udało się odczytać obrazu z gamescope. Do /usr/bin/python3 potrzebne są PyGObject i GStreamer "
+                             "z wtyczką PipeWire. Na Archu zainstaluj: python-gobject gst-plugin-pipewire."
                              if self.node is not None else
                              "Nie udało się uruchomić PipeWire. Sprawdź GStreamer, PyGObject i portal KDE.")
+
+    def missing(self, error):
+        if self.node is not None and ("No module named" in error or "pipewiresrc" in error or "Namespace" in error):
+            return ("Do czytania obrazu z gamescope brakuje PyGObject albo wtyczki PipeWire do GStreamera "
+                    f"dla /usr/bin/python3 ({error}). Na Archu zainstaluj: python-gobject gst-plugin-pipewire.")
+        return "PipeWire: " + error
 
     def pause(self):
         try:

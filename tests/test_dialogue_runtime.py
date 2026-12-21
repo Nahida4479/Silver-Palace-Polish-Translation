@@ -140,6 +140,15 @@ class DialogueRuntimeTest(unittest.TestCase):
         self.assertEqual(made.call_args.args[-1], "gamescope")
         composite.assert_not_called()
 
+    def test_missing_gstreamer_parts_are_named(self):
+        from app import window_capture
+        portal = window_capture.Portal.__new__(window_capture.Portal)
+        portal.node = 40
+        self.assertIn("gst-plugin-pipewire", portal.missing('no element "pipewiresrc"'))
+        self.assertIn("python-gobject", portal.missing("No module named 'gi'"))
+        portal.node = None
+        self.assertEqual(portal.missing("x"), "PipeWire: x")
+
     def test_short_and_partial_lines(self):
         matcher = subtitles.Matcher([("Seriously?", "Serio?"), ("Go home now!", "Wracaj do domu!"),
                                      ("Run outside.", "Biegnij na zewnątrz."), ("…", "…")])
