@@ -74,14 +74,8 @@ def is_gamescope(pid):
 def runs_game_under(root, game_dir=None):
     """gamescope shows the game in its own window. Look for the game among its children."""
     children = {}
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            parent = int((entry / "stat").read_text().rsplit(")", 1)[1].split()[1])
-        except (OSError, ValueError, IndexError):
-            continue
-        children.setdefault(parent, []).append(int(entry.name))
+    for pid, parent in process_tree().items():
+        children.setdefault(parent, []).append(pid)
     stack, seen = [root], {root}
     while stack:
         for child in children.get(stack.pop(), ()):
@@ -95,3 +89,57 @@ def runs_game_under(root, game_dir=None):
                 pass
             stack.append(child)
     return False
+
+
+def process_tree():
+    parents = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            parents[int(entry.name)] = int((entry / "stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+    return parents
+
+
+def gamescope_game(game_dir=None):
+    """The gamescope process that runs the game, or None."""
+    parents = process_tree()
+    for pid in parents:
+        try:
+            if not matches(linux_image(pid), game_dir):
+                continue
+        except OSError:
+            continue
+        seen, parent = {pid}, parents.get(pid)
+        while parent and parent not in seen:
+            if is_gamescope(parent):
+                return parent
+            seen.add(parent)
+            parent = parents.get(parent)
+    return None
+
+
+def gamescope_options(pid):
+    """gamescope's own options, without the command it starts."""
+    try:
+        args = [os.fsdecode(a) for a in (Path("/proc") / str(pid) / "cmdline").read_bytes().split(b"\0")[1:]]
+    except OSError:
+        return []
+    return args[:args.index("--")] if "--" in args else args
+
+
+def gamescope_output(options):
+    """(fullscreen, output width, output height) from gamescope's options."""
+    size = {}
+    for i, arg in enumerate(options):
+        name, _, value = arg.partition("=")
+        key = {"-W": "w", "--output-width": "w", "-H": "h", "--output-height": "h"}.get(name)
+        if key:
+            try:
+                size[key] = int(value or options[i + 1])
+            except (ValueError, IndexError):
+                pass
+    full = any(a in ("-f", "--fullscreen") for a in options)
+    return full, size.get("w"), size.get("h")

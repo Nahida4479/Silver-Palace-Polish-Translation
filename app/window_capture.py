@@ -1,6 +1,7 @@
 """Read an X11/XWayland client surface, independently of windows covering it."""
 import ctypes as c
 import os
+import re
 import subprocess
 import sys
 
@@ -16,23 +17,68 @@ def desktop_env():
     return env
 
 
+def monitors():
+    """(x, y, width, height, primary) of each monitor of the desktop."""
+    try:
+        out = subprocess.run(["xrandr", "--listactivemonitors"], capture_output=True, text=True,
+                             timeout=2, env=desktop_env()).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    found = []
+    for line in out.splitlines():
+        m = re.search(r"\+?(\*?)\S*\s+(\d+)/\d+x(\d+)/\d+\+(-?\d+)\+(-?\d+)", line)
+        if m:
+            found.append((int(m[4]), int(m[5]), int(m[2]), int(m[3]), bool(m[1])))
+    return found
+
+
+def screen_for(width, height):
+    """The monitor that a fullscreen window of this size covers."""
+    found = monitors()
+    for x, y, w, h, _ in found:
+        if (w, h) == (width, height):
+            return x, y, w, h
+    for x, y, w, h, primary in found:
+        if primary:
+            return x, y, w, h
+    return found[0][:4] if found else None
+
+
+def gamescope_node(pid):
+    """The PipeWire node on which this gamescope shares its picture."""
+    import json
+    try:
+        out = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=3, env=desktop_env()).stdout
+        objects = json.loads(out)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    props = {o.get("id"): (o.get("info") or {}).get("props") or {} for o in objects}
+    nodes = [i for i, p in props.items() if p.get("node.name") == "gamescope" and p.get("media.class") == "Video/Source"]
+    for node in nodes:
+        client = props.get(props[node].get("client.id"), {})
+        if str(client.get("application.process.id") or client.get("pipewire.sec.pid")) == str(pid):
+            return node
+    return nodes[0] if len(nodes) == 1 else None
+
+
 class Portal:
     """One bounded shared frame. The producer waits for the next request."""
 
-    def __init__(self, window, width, height, left, top):
+    def __init__(self, window, width, height, left, top, node=None):
         import mmap
         from app.theme import asset
         self.window = window
         self.size = width, height
         self.shape = (height-top, width-left, 4)
         self.pending = False
+        self.node = node
         fd = os.memfd_create("sp-capture")
         try:
             os.ftruncate(fd, (height-top)*(width-left)*4)
             self.frame = mmap.mmap(fd, 0)
             self.process = subprocess.Popen(
                 ["/usr/bin/python3", "-I", str(asset("portal_capture.py")),
-                 *map(str, (fd, width, height, left, top))],
+                 *map(str, (fd, width, height, left, top)), *([str(node)] if node is not None else [])],
                 env=desktop_env(), pass_fds=(fd,), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, text=True, bufsize=1)
         finally:
@@ -47,10 +93,11 @@ class Portal:
             if not self.pending:
                 self.process.stdin.write("frame\n")
                 self.pending = True
-                self.deadline = time.monotonic() + 120
+                self.deadline = time.monotonic() + (10 if self.node is not None else 120)
             while not stopped.is_set():
                 if time.monotonic() >= self.deadline:
-                    raise ValueError("Upłynął czas wyboru okna gry w KDE.")
+                    raise ValueError("gamescope nie wysyła obrazu przez PipeWire." if self.node is not None
+                                     else "Upłynął czas wyboru okna gry w KDE.")
                 if select.select([self.process.stdout], [], [], .15)[0]:
                     status = self.process.stdout.readline().strip()
                     self.pending = False
@@ -64,7 +111,9 @@ class Portal:
         except BrokenPipeError:
             pass
         if not stopped.is_set():
-            raise ValueError("Nie udało się uruchomić PipeWire. Sprawdź GStreamer, PyGObject i portal KDE.")
+            raise ValueError("Nie udało się odczytać obrazu z gamescope. Zainstaluj GStreamer z wtyczką PipeWire i PyGObject."
+                             if self.node is not None else
+                             "Nie udało się uruchomić PipeWire. Sprawdź GStreamer, PyGObject i portal KDE.")
 
     def pause(self):
         try:

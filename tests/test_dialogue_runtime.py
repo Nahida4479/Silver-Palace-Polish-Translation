@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from app import core, game_process, subtitles
 from common import config, gamepak
 from common.dialogue import index_rows
@@ -54,6 +56,89 @@ class DialogueRuntimeTest(unittest.TestCase):
                     patch.object(game_process, "linux_image", side_effect=lambda pid: images[pid]):
                 self.assertTrue(game_process.runs_game_under(10))
                 self.assertFalse(game_process.runs_game_under(20))
+
+    def test_game_in_wayland_gamescope_is_read_from_its_screen(self):
+        failed = Mock(returncode=1, stdout="", stderr="XGetWindowProperty[_NET_ACTIVE_WINDOW] failed")
+        options = ["-W", "1920", "-H", "1080", "-w", "2560", "-h", "1440", "-f"]
+        with patch("subprocess.run", return_value=failed), \
+                patch.object(game_process, "gamescope_game", side_effect=[None, 40]) as search, \
+                patch.object(game_process, "gamescope_options", return_value=options), \
+                patch.object(subtitles.window_capture, "screen_for", return_value=(0, 0, 1920, 1080)) as screen:
+            game = subtitles.GameWindow()
+            self.assertFalse(game.linux())
+            self.assertIsNone(game.nested)
+            self.assertFalse(game.linux())
+            self.assertEqual(search.call_count, 1)
+            game.nested_checked = None
+            self.assertEqual(game.linux(), (0, 0, 1920, 1080))
+            self.assertEqual((game.nested, game.window), (40, ("gamescope", 40)))
+            screen.assert_called_with(1920, 1080)
+        output = "Firefox\n77\nWINDOW=5\nX=0\nY=0\nWIDTH=1920\nHEIGHT=1080"
+        with patch("subprocess.run", return_value=Mock(returncode=0, stdout=output)), \
+                patch.object(game_process, "is_gamescope", return_value=False):
+            self.assertFalse(game.linux())
+            self.assertIsNone(game.nested)
+        with patch("subprocess.run", return_value=failed):
+            self.assertEqual(game.linux(), (0, 0, 1920, 1080))
+            self.assertEqual((game.nested, game.window), (40, ("gamescope", 40)))
+
+    def test_windowed_gamescope_has_no_known_place(self):
+        failed = Mock(returncode=1, stdout="", stderr="")
+        with patch("subprocess.run", return_value=failed), \
+                patch.object(game_process, "gamescope_game", return_value=40), \
+                patch.object(game_process, "gamescope_options", return_value=["-w", "2560", "-h", "1440"]):
+            self.assertFalse(subtitles.GameWindow().linux())
+
+    def test_gamescope_options_and_game_below_it(self):
+        self.assertEqual(game_process.gamescope_output(["-W", "1920", "--output-height=1080", "-f"]), (True, 1920, 1080))
+        self.assertEqual(game_process.gamescope_output(["-w", "2560", "-h", "1440"]), (False, None, None))
+        tree = {10: 1, 11: 10, 12: 11, 13: 12, 20: 1, 21: 20}
+        images = {13: r"Z:\Games\SilverPalace\Binaries\Win64\SilverPalace-Win64-Shipping.exe", 21: "SilverPalace.exe"}
+        with patch.object(game_process, "process_tree", return_value=tree), \
+                patch.object(game_process, "linux_image", side_effect=lambda pid: images.get(pid, "/usr/bin/x")), \
+                patch.object(game_process, "is_gamescope", side_effect=lambda pid: pid == 11):
+            self.assertEqual(game_process.gamescope_game(), 11)
+        with patch.object(game_process, "process_tree", return_value={20: 1, 21: 20}), \
+                patch.object(game_process, "linux_image", side_effect=lambda pid: images.get(pid, "/usr/bin/x")), \
+                patch.object(game_process, "is_gamescope", return_value=False):
+            self.assertIsNone(game_process.gamescope_game())
+
+    def test_monitor_and_pipewire_node_of_gamescope(self):
+        from app import window_capture
+        xrandr = "Monitors: 2\n 0: +HDMI-A-1 1920/527x1080/296+2560+0  HDMI-A-1\n 1: +*DP-1 2560/597x1440/336+0+0  DP-1\n"
+        with patch.object(window_capture.subprocess, "run", return_value=Mock(stdout=xrandr)):
+            self.assertEqual(window_capture.screen_for(1920, 1080), (2560, 0, 1920, 1080))
+            self.assertEqual(window_capture.screen_for(1280, 800), (0, 0, 2560, 1440))
+            self.assertEqual(window_capture.screen_for(None, None), (0, 0, 2560, 1440))
+        dump = json.dumps([
+            {"id": 30, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "gamescope", "media.class": "Video/Source", "client.id": 31}}},
+            {"id": 31, "type": "PipeWire:Interface:Client", "info": {"props": {"application.process.id": 900}}},
+            {"id": 40, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "gamescope", "media.class": "Video/Source", "client.id": 41}}},
+            {"id": 41, "type": "PipeWire:Interface:Client", "info": {"props": {"application.process.id": 40}}},
+        ])
+        with patch.object(window_capture.subprocess, "run", return_value=Mock(stdout=dump)):
+            self.assertEqual(window_capture.gamescope_node(40), 40)
+            self.assertIsNone(window_capture.gamescope_node(7))
+        with patch.object(window_capture.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertIsNone(window_capture.gamescope_node(40))
+            self.assertEqual(window_capture.monitors(), [])
+
+    def test_gamescope_picture_comes_from_its_pipewire_node(self):
+        reader = subtitles.Reader(None, lambda r: None, lambda e: None)
+        reader.game.nested, reader.game.window = 40, ("gamescope", 40)
+        frame = np.zeros((10, 10, 4), np.uint8)
+        portal = Mock(window=("gamescope", 40), size=(1920, 1080))
+        portal.grab.return_value = frame
+        with patch.object(subtitles.window_capture, "gamescope_node", return_value=None), \
+                patch.object(subtitles.window_capture, "Portal", return_value=portal) as made, \
+                patch.object(subtitles.window_capture, "Composite") as composite, \
+                patch.object(reader.game, "poll", return_value=(0, 0, 1920, 1080)):
+            reader.active_window = reader.game.window
+            result = reader.grab(None, (0, 0, 1920, 1080))
+        self.assertIs(result[0], frame)
+        self.assertEqual(made.call_args.args[0], ("gamescope", 40))
+        self.assertEqual(made.call_args.args[-1], "gamescope")
+        composite.assert_not_called()
 
     def test_short_and_partial_lines(self):
         matcher = subtitles.Matcher([("Seriously?", "Serio?"), ("Go home now!", "Wracaj do domu!"),

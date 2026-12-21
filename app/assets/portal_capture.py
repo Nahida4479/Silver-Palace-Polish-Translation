@@ -57,13 +57,19 @@ def open_window(bus):
     return f"pipewiresrc fd={fd} path={int(node)}"
 
 
-def stream(source, width, height, left, top, shared, commands):
+def node_source(node):
+    """gamescope shares its picture on PipeWire without the portal."""
+    return f"pipewiresrc path={int(node)}" if node.isdigit() else f"pipewiresrc target-object={node}"
+
+
+def stream(source, width, height, left, top, shared, commands, rate=6, repeat=False):
     pipeline = Gst.parse_launch(
-        f"{source} ! videorate drop-only=true max-rate=6 ! videoscale ! "
+        f"{source} ! videorate drop-only=true max-rate={rate} ! videoscale ! "
         f"video/x-raw,width={width},height={height},pixel-aspect-ratio=1/1 ! "
         f"videocrop left={left} top={top} ! videoconvert ! video/x-raw,format=BGRx ! "
         "appsink name=frames drop=true max-buffers=1 sync=false enable-last-sample=false")
     frames = pipeline.get_by_name("frames")
+    held = False
     try:
         pipeline.set_state(Gst.State.PLAYING)
         for command in commands:
@@ -71,11 +77,11 @@ def stream(source, width, height, left, top, shared, commands):
                 pipeline.set_state(Gst.State.PAUSED)
                 continue
             pipeline.set_state(Gst.State.PLAYING)
-            sample = frames.try_pull_sample(Gst.SECOND // 2)
+            sample = frames.try_pull_sample(Gst.SECOND // (20 if held else 2))
             if sample is None:
                 if frames.is_eos() or pipeline.get_bus().pop_filtered(Gst.MessageType.ERROR):
                     raise RuntimeError("Zakończono strumień PipeWire.")
-                print("wait", flush=True)
+                print("ok" if held else "wait", flush=True)
                 continue
             buf = sample.get_buffer()
             ok, data = buf.map(Gst.MapFlags.READ)
@@ -85,6 +91,7 @@ def stream(source, width, height, left, top, shared, commands):
                 if data.size != len(shared):
                     raise RuntimeError("Niezgodny rozmiar klatki PipeWire.")
                 shared[:] = data.data
+                held = repeat
             finally:
                 buf.unmap(data)
             print("ok", flush=True)
@@ -95,11 +102,13 @@ def stream(source, width, height, left, top, shared, commands):
 if __name__ == "__main__":
     try:
         Gst.init(None)
-        bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-        source = open_window(bus)
-        fd, width, height, left, top = map(int, sys.argv[1:])
+        fd, width, height, left, top = map(int, sys.argv[1:6])
+        if len(sys.argv) > 6:
+            source, options = node_source(sys.argv[6]), {"rate": 15, "repeat": True}
+        else:
+            source, options = open_window(Gio.bus_get_sync(Gio.BusType.SESSION)), {}
         with mmap.mmap(fd, 0) as shared:
-            stream(source, width, height, left, top, shared, sys.stdin)
+            stream(source, width, height, left, top, shared, sys.stdin, **options)
     except Exception as exc:
         print("error " + str(exc).splitlines()[0][:240], flush=True)
         sys.exit(1)

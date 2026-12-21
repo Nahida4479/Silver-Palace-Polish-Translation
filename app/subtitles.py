@@ -206,6 +206,8 @@ class GameWindow:
         self.window = None
         self.game_dir = None
         self.scope = None
+        self.nested = None
+        self.nested_checked = None
 
     @staticmethod
     def is_game(title):
@@ -247,14 +249,14 @@ class GameWindow:
             raise ValueError("Brak xdotool. Zainstaluj go, aby wykrywać okno gry.") from error
         except subprocess.TimeoutExpired:
             return None
-        if out.returncode != 0:
-            self.explain("xdotool nie widzi aktywnego okna. Na Waylandzie widać tylko okna XWayland: "
-                         + (out.stderr.strip() or f"kod {out.returncode}"))
-            return False
         lines = out.stdout.splitlines()
-        if len(lines) < 2:
-            self.explain(f"xdotool nie podał PID aktywnego okna: {out.stdout.strip()!r}")
-            return False
+        if out.returncode != 0 or len(lines) < 2:
+            rect = self.wayland_gamescope()
+            if rect is False and not self.nested_checked[2]:
+                self.explain("xdotool nie widzi aktywnego okna, a gry nie ma w gamescope: "
+                             + (out.stderr.strip() or out.stdout.strip() or f"kod {out.returncode}"))
+            return rect
+        self.nested = None
         geo = dict(line.split("=", 1) for line in lines[1:] if "=" in line)
         try:
             pid = int(lines[1])
@@ -278,6 +280,30 @@ class GameWindow:
         if DEBUG and reason != getattr(self, "reason", None):
             self.reason = reason
             print("OKNO GRY: " + reason, flush=True)
+
+    def wayland_gamescope(self):
+        """The game in gamescope's own Wayland window, which X11 cannot see. Read its PipeWire picture."""
+        now = time.monotonic()
+        if self.nested_checked and now - self.nested_checked[0] < 2:
+            _, rect, pid = self.nested_checked
+        else:
+            rect, pid = self.find_gamescope()
+            self.nested_checked = (now, rect, pid)
+        self.nested = pid if rect else None
+        if rect:
+            self.window = ("gamescope", pid)
+        return rect
+
+    def find_gamescope(self):
+        pid = game_process.gamescope_game(self.game_dir)
+        if pid:
+            full, width, height = game_process.gamescope_output(game_process.gamescope_options(pid))
+            screen = window_capture.screen_for(width, height) if full else None
+            if screen:
+                self.explain(f"Gra w gamescope (PID {pid}), ekran {screen}.")
+                return screen, pid
+            self.explain("Gra jest w gamescope, ale nie na pełnym ekranie, więc nie wiem, gdzie jest jego okno.")
+        return False, None
 
     def gamescope(self, pid):
         """The game started with gamescope appears as a gamescope window."""
@@ -468,6 +494,10 @@ class Reader(threading.Thread):
                 if self.blank:
                     self.blank(False)
 
+        if not self.portal and self.game.nested:
+            node = window_capture.gamescope_node(self.game.nested)
+            self.portal = window_capture.Portal(self.game.window, width, height, left, top,
+                                                node if node is not None else "gamescope")
         if not self.portal:
             try:
                 if not self.capture:
