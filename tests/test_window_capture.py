@@ -99,6 +99,30 @@ class CaptureTest(unittest.TestCase):
         r.watch(empty)
         r.on_text.assert_called_once()
 
+    def test_small_watch_grab_and_text_prefilter(self):
+        r = self.reader
+        text = np.zeros((90, 180, 4), dtype=np.uint8)
+        text[42:60, 45:138:6, :3] = 238
+        r.points = r.glyphs(text, (0,0,180,90,45,42,138,60), 0, 0)
+        r.showing = True
+        area = r.watch_area(r.points, text.shape[:2])
+        left, top, right, bottom = area
+        self.assertLess((right-left)*(bottom-top), 180*90 // 2)
+        small = text[top:bottom, left:right]
+        for _ in range(3):
+            r.watch(small, area)
+        r.on_text.assert_not_called()
+        reference = r.text_pixels(text, r.points)
+        self.assertTrue(r.same_text(text, reference))
+        moved = text.copy()
+        moved[42:60, 48:141:6, :3] = 238
+        self.assertFalse(r.same_text(moved, reference))
+        self.assertTrue(r.has_text(r.thumb(text)))
+        self.assertFalse(r.has_text(r.thumb(np.full_like(text, 90))))
+        for _ in range(2):
+            r.watch(np.zeros_like(small), area)
+        r.on_text.assert_called_once_with([])
+
     def test_stale_reading_is_dropped_after_screen_changed(self):
         r = self.reader
         r.jobs = queue.Queue()
@@ -573,8 +597,10 @@ class CaptureTest(unittest.TestCase):
         first = [(("Zakaz wynoszenia Silverium.", "howeverthecompanyhasastrictban", 1),box,20)]
         second = [(("Jak więc wydobyły Silverium?", "sohowdidtheygetitout", 1),box,20)]
         r.read = Mock(side_effect=[first,second])
-        for _ in range(2):
-            r.jobs.put((0,image,(0,0)))
+        other = image.copy()
+        other[42:60,48:141:6,:3] = 238
+        r.jobs.put((0,image,(0,0)))
+        r.jobs.put((0,other,(0,0)))
         r.on_text.side_effect = lambda text: r.stop() if text == second else None
         with patch("app.subtitles.time.perf_counter",side_effect=[0,0,.3,.3]):
             r.ocr_loop()

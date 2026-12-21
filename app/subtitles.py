@@ -15,7 +15,11 @@ from app import game_process, window_capture
 DEBUG = bool(os.environ.get("SPOLSZCZENIE_DEBUG"))
 ROI = (0.14, 0.65, 0.86, 1.0)  # gdzie zwykle jest tekst dialogu: ułamki okna gry (x1, y1, x2, y2)
 CAPTURE_INTERVAL = .1
+IDLE_INTERVAL = .2
+FULL_INTERVAL = .25
+SETTLED_RECHECK = .8
 VANISH_FRAMES = 2
+TEXT_LEVEL = 200
 SLOW_INTERVAL = 0.32
 MISS_GRACE = .16
 REAPPEAR_GUARD = 1.5
@@ -325,8 +329,25 @@ class Reader(threading.Thread):
         self.showing = bool(found)
         self.on_text(found)
 
-    def watch(self, image):
-        points = self.points
+    @staticmethod
+    def watch_area(points, shape):
+        """The small part of the crop that holds the sampled letters."""
+        import numpy as np
+        y, x, dy, dx = points
+        ys, xs = np.concatenate((y, dy)), np.concatenate((x, dx))
+        top, left = max(0, int(ys.min()) - 2), max(0, int(xs.min()) - 2)
+        bottom, right = min(shape[0], int(ys.max()) + 3), min(shape[1], int(xs.max()) + 3)
+        return left, top, right, bottom
+
+    @staticmethod
+    def shifted(points, left, top):
+        y, x, dy, dx = points
+        return y - top, x - left, dy - top, dx - left
+
+    def watch(self, image, area=None):
+        original = points = self.points
+        if points is not None and area is not None:
+            points = self.shifted(points, area[0], area[1])
         if not self.showing or points is None or self.still_visible(image, points):
             self.misses = 0
             return
@@ -335,12 +356,45 @@ class Reader(threading.Thread):
             return
         self.misses = 0
         with self.lock:
-            if self.points is not points:
+            if self.points is not original:
                 return
             self.points = None
             self.epoch += 1
             self.emit([])
         self.retry_ocr.set()
+
+    @classmethod
+    def text_pixels(cls, image, points):
+        if points is None:
+            return None
+        area = cls.watch_area(points, image.shape[:2])
+        left, top, right, bottom = area
+        return area, image[top:bottom, left:right, :3].copy()
+
+    @staticmethod
+    def same_text(image, reference):
+        import numpy as np
+        if reference is None:
+            return False
+        (left, top, right, bottom), pixels = reference
+        current = image[top:bottom, left:right, :3]
+        if current.shape != pixels.shape:
+            return False
+        return np.abs(current.astype(np.int16) - pixels).mean() < STILL
+
+    @staticmethod
+    def has_text(roi):
+        """Bright lettering survives the thumbnail. Skip OCR on frames without it."""
+        import numpy as np
+        return roi is None or np.count_nonzero(roi >= TEXT_LEVEL) >= 3
+
+    @staticmethod
+    def lower_priority():
+        if sys.platform != "win32":
+            try:
+                os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+            except (AttributeError, OSError):
+                pass
 
     def close_capture(self):
         if self.capture:
@@ -352,12 +406,29 @@ class Reader(threading.Thread):
             self.portal.close()
             self.portal = None
 
-    def grab(self, sct, rect):
-        import numpy as np
-        x, y, width, height = rect
+    def crop(self, width, height):
         left, top, right, bottom = self.dialogue_bounds(width, height)
         if getattr(self.matcher, "choices", None):
             left, top, right = int(width * .06), int(height * CHOICE_TOP), width
+        return left, top, right, bottom
+
+    def grab_area(self, sct, rect, area):
+        """A small grab of the shown line, so the game is not read back every frame."""
+        x, y, width, height = rect
+        left, top, _, _ = self.crop(width, height)
+        a, b, c, d = area
+        if sys.platform == "win32":
+            import numpy as np
+            shot = sct.grab({"left": x + left + a, "top": y + top + b, "width": c - a, "height": d - b})
+            return np.asarray(shot)
+        if self.portal or not self.capture:
+            return None
+        return self.capture.grab(c - a, d - b, left + a, top + b)
+
+    def grab(self, sct, rect):
+        import numpy as np
+        x, y, width, height = rect
+        left, top, right, bottom = self.crop(width, height)
         w, h = right - left, bottom - top
         origin = x + left, y + top
         if sys.platform == "win32":
@@ -402,12 +473,14 @@ class Reader(threading.Thread):
 
     def run(self):
         try:
+            self.lower_priority()
             self.active_window = None
             started = False
             last_roi = None
             last_read = 0.0
             last_grab, failures = 0.0, 0
             previous = None
+            area_of, shape = [None, None], (0, 0)
             with ExitStack() as stack:
                 stack.callback(self.close_capture)
                 stack.callback(self.close_portal)
@@ -453,6 +526,23 @@ class Reader(threading.Thread):
                     if sys.platform == "win32" and self.showing and not self.excluded() and time.monotonic() - last_grab < SLOW_INTERVAL:
                         self.stopped.wait(CAPTURE_INTERVAL)
                         continue
+                    points = self.points
+                    since = time.monotonic() - last_grab
+                    if self.showing and points is not None and since < FULL_INTERVAL and not self.retry_ocr.is_set():
+                        if sys.platform != "win32" or self.excluded():
+                            if area_of[0] is not points:
+                                area_of[:] = [points, self.watch_area(points, shape)]
+                            try:
+                                small = self.grab_area(sct, rect, area_of[1])
+                            except Exception:
+                                small = None
+                            if small is not None:
+                                self.watch(small, area_of[1])
+                                self.stopped.wait(CAPTURE_INTERVAL)
+                                continue
+                    elif not self.showing and since < IDLE_INTERVAL and not self.retry_ocr.is_set():
+                        self.stopped.wait(IDLE_INTERVAL - since)
+                        continue
                     last_grab = time.monotonic()
                     try:
                         result = self.grab(sct, rect)
@@ -469,11 +559,13 @@ class Reader(threading.Thread):
                             raise
                         self.stopped.wait(1)
                         continue
+                    shape = image.shape[:2]
                     self.watch(image)
                     roi = self.thumb(image)
                     now = time.monotonic()
                     interval = .18 if self.showing else RECHECK_INTERVAL
-                    if self.changed(last_roi, roi) or self.retry_ocr.is_set() or now - last_read >= interval:
+                    changed = self.changed(last_roi, roi) and (self.showing or self.choices or self.has_text(roi))
+                    if changed or self.retry_ocr.is_set() or now - last_read >= interval:
                         self.retry_ocr.clear()
                         last_read, last_roi = now, roi
                         try:
@@ -897,11 +989,14 @@ class Reader(threading.Thread):
 
     def ocr_loop(self):
         try:
+            self.lower_priority()
             engine = self.load_engine()
             last_generation = missing_since = None
             visible = hidden = None
             confirm_return = False
             epoch = self.epoch
+            settled = False
+            reference = None
             while not self.stopped.is_set():
                 try:
                     generation, image, (ox, oy) = self.jobs.get(timeout=0.2)
@@ -926,8 +1021,10 @@ class Reader(threading.Thread):
                 started = time.perf_counter()
                 # Avoid re-running the models on an unchanged, fully read line.
                 # Periodically check for new options and additional words.
-                if (self.showing and points is not None and not self.choices
-                        and started - last_check < .23 and self.still_visible(image, points)):
+                waited = started - last_check
+                if (self.showing and points is not None and self.still_visible(image, points)
+                        and (waited < .23 or (settled and not self.choices and waited < SETTLED_RECHECK
+                                              and self.same_text(image, reference)))):
                     continue
                 last_check = started
                 found = self.read_frame(engine, image, ox, oy, generation)
@@ -965,8 +1062,8 @@ class Reader(threading.Thread):
                     confirm_return = False
                     if visible != source or points is None or found[0][0][2] >= 1:
                         points = self.glyphs(image, found[0][1], ox, oy)
-                    if found[0][0][2] < 1:
-                        last_check = 0.0
+                    settled = found[0][0][2] >= 1
+                    reference = self.text_pixels(image, points)
                     with self.lock:
                         if epoch != self.epoch:
                             self.retry_ocr.set()
