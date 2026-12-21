@@ -26,6 +26,12 @@ STILL = 4
 MAX_JOIN = 4
 PARTIAL_MIN = 5
 LOOKAHEAD = 4
+WRAP_EM = 24
+READ_BASE = .8
+READ_PER_CHAR = .055
+READ_MIN = 1.8
+READ_MAX = 6.0
+SKIP_GUARD = .35
 RED = "#240e1e"
 KEY = "#010203"
 MISSING = "\0"
@@ -490,9 +496,16 @@ class Reader(threading.Thread):
         if not region.size:
             return False
         b,g,r = region.astype(np.int16).transpose(2,0,1)
-        gold = np.count_nonzero((r>155) & (g>135) & (g-b>24) & (r-b>42))
-        white = np.count_nonzero((b>160) & (g>160) & (r>160) & (abs(r-b)<35))
-        return gold >= max(10, b.size*.016) and white < max(6, gold*.15)
+        golden = (r>155) & (g>135) & (g-b>24) & (r-b>42)
+        bright = (b>160) & (g>160) & (r>160) & (abs(r-b)<35)
+        gold, white = np.count_nonzero(golden), np.count_nonzero(bright)
+        if not (gold >= max(10, b.size*.016) and white < max(6, gold*.15)):
+            return False
+        gold_cols = np.flatnonzero(golden.sum(axis=0) >= 2)
+        white_cols = np.flatnonzero(bright.sum(axis=0) >= 2)
+        if not len(gold_cols):
+            return True
+        return not np.count_nonzero(white_cols > gold_cols[-1]+2) >= max(3, region.shape[0]*.3)
 
     @staticmethod
     def split_speaker(text, box, image, ox, oy, width, height):
@@ -559,7 +572,7 @@ class Reader(threading.Thread):
         h = bottom - top
         if h < 8 or bottom <= oy:
             return edge
-        start = max(0, edge - ox - 3*h)
+        start = max(0, edge - ox - 8*h)
         strip = image[max(0, top-oy):bottom-oy, start:edge-ox+2*h, :3]
         if not strip.size:
             return edge
@@ -933,6 +946,9 @@ class Bubbles:
         self.previous_line = ""
         self.anchor = None
         self.last_bounds = None
+        self.linger = None
+        self.clicked = False
+        self.skipped = None
         self.display = None
         if not self.excluded:
             import ctypes as c
@@ -1019,6 +1035,7 @@ class Bubbles:
 
     def draw(self, win, canvas, text, box, line_h):
         x1, y1, x2, y2, left, top, right, bottom = box
+        area_x, area_y = x1, y1
         if getattr(self, "anchor", None):
             x1, y1 = self.anchor
         limit_w, limit_h = x2-x1, y2-y1
@@ -1028,26 +1045,31 @@ class Bubbles:
             canvas.panel_layout = layout
             canvas.delete("all")
             size = int(line_h)
+            cover_w = right-left + 4
+            wrap = min(limit_w, max(cover_w, round(line_h*WRAP_EM)))
             label = canvas.create_text(px, py, anchor="nw", tags="translation",
                                        text=text, fill=bubble_style.foreground(self.colors),
-                                       width=max(1, limit_w - 2*px), font=(self.family, -size))
+                                       width=max(1, wrap - 2*px), font=(self.family, -size))
+            if wrap < limit_w and canvas.bbox(label)[3] + py > limit_h:
+                canvas.itemconfigure(label, width=max(1, limit_w - 2*px))
             while size > 10 and canvas.bbox(label)[3] + py > limit_h:
                 size -= 1
                 canvas.itemconfigure(label, font=(self.family, -size))
             _, _, tx, ty = canvas.bbox(label)
-            w = min(limit_w, max(tx + px, right-left + 4, 42))
+            w = min(limit_w, max(tx + px, cover_w, 42))
             h = min(limit_h, max(ty + py, bottom-top + 4, 26))
-            x = max(x1, min(x2-w, (left+right-w)//2))
+            x = max(x1, min(x2-w, (left+right-w)//2, left-2))
             y = max(y1, min(y2-h, (top+bottom-h)//2))
             # A correction of the recognized text may require more space,
             # but must never recenter the window or the first word.
             if getattr(self, "anchor", None):
-                x, y = self.anchor
-                w = min(max(w, self.last_bounds[2]), x2-x)
+                x = min(self.anchor[0], max(area_x, left-2))
+                y = min(self.anchor[1], max(area_y, top-2))
+                w = min(max(w, self.last_bounds[2], right-x+4), x2-x)
                 h = min(max(h, self.last_bounds[3], bottom-y+4), y2-y)
             self.last_bounds = (x, y, w, h)
             canvas.configure(width=w, height=h)
-            canvas.coords(label, px, py)
+            canvas.coords(label, px, py + max(0, (h - ty - py) // 2))
             bubble_style.paint(canvas, w, h, self.colors)
             win.geometry(f"{w}x{h}+{x}+{y}")
         if not self.hidden and not win.winfo_ismapped():
@@ -1081,7 +1103,49 @@ class Bubbles:
             text = self.shown[0][0][0]
             self.pool[0][1].itemconfigure("translation", text=text[:self.progress[source]])
 
-    def show(self, found):
+    def reading_deadline(self):
+        (text, source, _), _, _ = self.shown[0]
+        start, ends, interval = self.reveals[source]
+        words = len(self.previous_line + text)
+        reading = min(READ_MAX, max(READ_MIN, READ_BASE + READ_PER_CHAR*words))
+        return start + interval*(len(ends)-1) + reading
+
+    def expire(self):
+        self.linger = None
+        self.show([])
+
+    def poll_click(self):
+        down = self.left_down()
+        clicked = down and not self.clicked
+        self.clicked = down
+        if not clicked or not self.shown:
+            return False
+        self.skipped = (self.shown[0][0][1], time.monotonic())
+        self.show([])
+        return True
+
+    def show(self, found, linger=False):
+        if self.linger is not None:
+            if not found and linger and self.shown:
+                return
+            self.root.after_cancel(self.linger)
+            self.linger = None
+        if found and self.skipped and found[0][0][1] == self.skipped[0]:
+            if time.monotonic() - self.skipped[1] < SKIP_GUARD:
+                return
+        elif found:
+            self.skipped = None
+        if not found and linger and self.shown and self.reveals:
+            wait = self.reading_deadline() - time.monotonic()
+            if wait > .05:
+                for (_, canvas), ((text, source, _), _, _) in zip(self.pool, self.shown):
+                    self.progress[source] = len(text)
+                    canvas.itemconfigure("translation", text=self.previous_line + text)
+                if self.timer is not None:
+                    self.root.after_cancel(self.timer)
+                    self.timer = None
+                self.linger = self.root.after(round(wait*1000), self.expire)
+                return
         # A late OCR result from before the menu opened must never replace
         # the speech with a choice or carry it into the next utterance.
         if found and self.choices:
@@ -1101,28 +1165,36 @@ class Bubbles:
             # Left/top of the crop change with the measured name and choice
             # rows. Its bottom right stays fixed until the game window moves.
             if len(new) == len(old) == 8 and old[2:4] == new[2:4]:
-                # Extend downwards when the game reveals another wrapped row.
-                # Preserve the word timer, first letter and window origin.
-                if self.last_bounds and new[7] > old[7] and new[7]+4 > self.last_bounds[1]+self.last_bounds[3]:
-                    row, _, size = self.shown[0]
-                    box = (*old[:7], new[7])
-                    self.shown = [(row, box, size)]
-                    self.anchor = self.last_bounds[:2]
-                    win, canvas = self.pool[0]
-                    text, src, _ = row
-                    self.draw(win, canvas, self.previous_line + text, box, size)
-                    canvas.itemconfigure("translation", text=self.previous_line + text[:self.progress[src]])
+                # Grow when the game reveals more of the English line, so
+                # none of it shows around the window. Preserve the word timer.
+                if self.last_bounds:
+                    x, y, w, h = self.last_bounds
+                    l, t = min(old[4], new[4]), min(old[5], new[5])
+                    r, b = max(old[6], new[6]), max(old[7], new[7])
+                    if not (l+1 >= x and t+1 >= y and r <= x+w-1 and b <= y+h-1):
+                        row, _, size = self.shown[0]
+                        box = (*old[:4], l, t, r, b)
+                        self.shown = [(row, box, size)]
+                        self.anchor = self.last_bounds[:2]
+                        win, canvas = self.pool[0]
+                        text, src, _ = row
+                        self.draw(win, canvas, self.previous_line + text, box, size)
+                        canvas.itemconfigure("translation", text=self.previous_line + text[:self.progress[src]])
                 return
         elif found and found[0][0][2] < 1 and len(found[0][1]) == 8:
             row, box, line_h = found[0]
             x1, y1, x2, y2, left, top, right, bottom = box
             # Reserve space for the full source from the first partial read.
             # Mirror the start of the line around the game's dialogue centre.
-            width = min(x2 - x1, max(abs(x1 + x2 - 2*left),
-                                     round((right - left) / max(row[2], 0.01))))
-            if left == x1 and (right-left) / max(row[2], .01) > x2-x1:
+            full = round((right - left) / max(row[2], 0.01))
+            if left - x1 <= 3*line_h:
+                width = min(x2 - left, max(right - left, full))
+                start_x = left
+            else:
+                width = min(x2 - x1, max(abs(x1 + x2 - 2*left), full))
+                start_x = min(left, (x1 + x2 - width) // 2)
+            if left - x1 <= 3*line_h and full > x2-left:
                 bottom = min(y2, bottom + max(line_h, bottom-top))
-            start_x = x1 if left == x1 else (x1 + x2 - width) // 2
             box = (x1, y1, x2, y2, start_x, top, start_x + width, bottom)
             found = [(row, box, line_h)]
         if found == self.shown:
@@ -1171,7 +1243,7 @@ class Bubbles:
             else:
                 ends, interval = self.word_schedule(text, src)
                 reveals[src] = (time.monotonic(), ends, interval)
-                progress[src] = ends[0]
+                progress[src] = len(text) if self.skipped and self.skipped[0] == src else ends[0]
             canvas.itemconfigure("translation", text=self.previous_line + text[:progress[src]])
         self.reveals, self.progress = reveals, progress
         for win, _ in self.pool[len(found):]:

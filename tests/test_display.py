@@ -51,17 +51,18 @@ class DisplayTest(unittest.TestCase):
                                         (.8, 756, 526), (1, 800, 552)):
             box = (*viewport, 400, 500, right, bottom)
             bubbles.show([((text, "waitamomentplease", fraction), box, 20)])
-        win.geometry.assert_called_once_with("404x49+398+488")
-        paint.assert_called_once()
+        self.assertEqual([c.args[0] for c in win.geometry.call_args_list],
+                         ["404x49+398+488", "406x68+398+488"])
+        self.assertEqual(canvas.coords.call_args.args[1:], (9, 14))
         canvas.itemconfigure.assert_called_with("translation", text="Poczekaj")
         with patch("app.subtitles.time.monotonic", return_value=bubbles.reveals["waitamomentplease"][0]+2):
             bubbles.animate()
         canvas.itemconfigure.assert_called_with("translation", text=text)
         bubbles.show([(("Tak!", "yes", 1), (*viewport, 570, 490, 630, 510), 20)])
-        self.assertEqual(win.geometry.call_count, 2)
+        self.assertEqual(win.geometry.call_count, 3)
         bubbles.hide()
         bubbles.show([((text, "waitamomentplease", 1), (*viewport, 400, 480, 800, 530), 20)])
-        self.assertEqual(win.geometry.call_count, 3)
+        self.assertEqual(win.geometry.call_count, 4)
 
     def test_speaker_ocr_drift_does_not_move_or_restart_bubble(self):
         with patch("sys.platform", "win32"):
@@ -91,13 +92,13 @@ class DisplayTest(unittest.TestCase):
             bubbles.show([((text, source, 1), (10, 30, 600, 240, 150, 100, 440, 130), 20)])
 
         show(0, "Zgadza się.", "thatsright")
-        show(.7, "Zgadza się.", "thatsright")
-        show(1, "Musimy iść.", "wemustgo")
+        show(.2, "Zgadza się.", "thatsright")
+        show(.4, "Musimy iść.", "wemustgo")
         canvas.itemconfigure.assert_called_with("translation", text="Zgadza się.\nMusimy")
-        clock.return_value = 1.4
+        clock.return_value = .6
         bubbles.animate()
         canvas.itemconfigure.assert_called_with("translation", text="Zgadza się.\nMusimy iść.")
-        show(2, "Szybko!", "hurry")
+        show(.8, "Szybko!", "hurry")
         canvas.itemconfigure.assert_called_with("translation", text="Musimy iść.\nSzybko!")
         show(5, "Fabryka.", "afactory")
         canvas.itemconfigure.assert_called_with("translation", text="Fabryka.")
@@ -137,6 +138,63 @@ class DisplayTest(unittest.TestCase):
             box = (left, 490, 1400, 710, left, 550, 950, 575)
             bubbles.show([((text, src, .5), box, 20)])
             self.assertEqual(bubbles.last_bounds[0], left)
+
+    @patch("app.subtitles.time.monotonic")
+    def test_brief_line_stays_readable_until_click(self, clock):
+        with patch("sys.platform", "win32"):
+            bubbles = subtitles.Bubbles(Mock(), "Sans")
+        win, canvas = Mock(), Mock()
+        bubbles.make = Mock(return_value=(win, canvas))
+        bubbles.left_down = Mock(return_value=False)
+        bubbles.draw = Mock()
+        box = (10, 30, 600, 240, 150, 100, 440, 130)
+        text = "Ma nadzieję, że pociąg mu pomoże."
+        clock.return_value = 0
+        bubbles.show([((text, "hehopes", 1), box, 20)])
+        clock.return_value = .5
+        bubbles.show([], True)
+        self.assertTrue(bubbles.shown)
+        canvas.itemconfigure.assert_called_with("translation", text=text)
+        bubbles.root.after.assert_called_with(round((bubbles.reading_deadline()-.5)*1000), bubbles.expire)
+        cancelled = bubbles.root.after_cancel.call_count
+        bubbles.show([], True)
+        self.assertEqual(bubbles.root.after_cancel.call_count, cancelled)
+        bubbles.left_down.return_value = True
+        self.assertTrue(bubbles.poll_click())
+        self.assertEqual(bubbles.shown, [])
+        bubbles.root.after_cancel.assert_called()
+        self.assertFalse(bubbles.poll_click())
+        bubbles.show([((text, "hehopes", 1), box, 20)])
+        self.assertEqual(bubbles.shown, [])
+        clock.return_value = 1
+        bubbles.show([((text, "hehopes", 1), box, 20)])
+        canvas.itemconfigure.assert_called_with("translation", text=text)
+        clock.return_value = 20
+        bubbles.show([], True)
+        self.assertEqual(bubbles.shown, [])
+
+    @patch("app.bubble_style.paint")
+    def test_partial_speech_reserves_only_its_length_and_wraps(self, paint):
+        with patch("sys.platform", "win32"):
+            bubbles = subtitles.Bubbles(Mock(), "Sans")
+        win, canvas = Mock(), Mock()
+        bubbles.make = Mock(return_value=(win, canvas))
+        bubbles.left_down = Mock(return_value=False)
+        canvas.bbox.return_value = (9, 5, 300, 30)
+        box = (420, 600, 1650, 760, 420, 640, 520, 665)
+        bubbles.show([(("(Ma nadzieję, że pociąg pomoże…)", "hehopes", .25), box, 20)])
+        self.assertEqual(win.geometry.call_args.args[0], "404x35+420+635")
+        self.assertEqual(canvas.create_text.call_args.kwargs["width"], 480-18)
+        bubbles.show([(("(Ma nadzieję, że pociąg pomoże…)", "hehopes", 1), (*box[:6], 900, 665), 20)])
+        self.assertEqual(win.geometry.call_args.args[0], "484x35+420+635")
+
+    def test_gold_name_followed_by_white_speech_is_not_only_a_label(self):
+        import numpy as np
+        image = np.zeros((40, 400, 3), np.uint8)
+        image[10:30, 20:150:3] = (40, 180, 220)
+        self.assertTrue(subtitles.Reader.gold_label(image, (10, 5, 160, 35), 0, 0, 400, 40))
+        image[12:28, 162:190:2] = (240, 240, 240)
+        self.assertFalse(subtitles.Reader.gold_label(image, (10, 5, 195, 35), 0, 0, 400, 40))
 
     def test_no_long_paragraph_above_new_question(self):
         with patch("sys.platform","win32"):
