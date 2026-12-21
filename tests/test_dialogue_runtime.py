@@ -30,6 +30,8 @@ class DialogueRuntimeTest(unittest.TestCase):
                                      ("Run outside.", "Biegnij na zewnątrz."), ("…", "…")])
         self.assertEqual(matcher.find("Seriously?")[0], "Serio?")
         self.assertEqual(matcher.find("…")[0], "…")
+        names = subtitles.Matcher([("{SecondPlayerName}", "{SecondPlayerName}")])
+        self.assertTrue(next(iter(names.exact.values())).startswith(subtitles.MISSING))
         self.assertTrue(matcher.find("Go")[3])
         self.assertEqual(matcher.find("Go")[0], "Wracaj do domu!")
         self.assertIsNone(subtitles.Matcher([("Go home", "Do domu"), ("Go away", "Idź")]).find("Go"))
@@ -92,3 +94,31 @@ class DialogueRuntimeTest(unittest.TestCase):
             with self.assertRaises(core.SourceUnavailable):
                 core.submit_missing(Path("."), lambda _: None)
             send.assert_not_called()
+
+
+class TranslationGenderTest(unittest.TestCase):
+    def test_spaced_polish_gender_marker_is_resolved(self):
+        from common.dialogue import clean
+        text = "{PlayerGender} | płeć (Ona, On) nie chciała, żebym ci to powiedział."
+        self.assertEqual(clean(text), "Ona nie chciała, żebym ci to powiedział.")
+        self.assertEqual(clean("{PlayerGender}|gender (twoja siostra, twój brat)", True), "twój brat")
+        self.assertEqual(clean("{SecondPlayerGender}|gender(bracie,siostro)"), "siostro")
+        self.assertEqual(clean("Wiesz, <Gender M={musiała} F={musiał}> oddać krew.", True), "Wiesz, musiał oddać krew.")
+
+    def test_translations_have_no_english_or_slash_gender_forms(self):
+        import csv
+        import re
+        root = Path(__file__).resolve().parent.parent / "data"
+        english = re.compile(r"\b(?:she|he|her|him|his|hers|herself|himself|sir|ma'am|madam|fellow|lass|brother|sister)\b", re.I)
+        slash = re.compile(r"[^\W\d_]+/[^\W\d_]+|\b[^\W\d_]+\((?:a|ła|am|e|aś|eś)\)")
+        raw = re.compile(r"\{\w*Gender\}(?!\|gender\()|płeć\s*\(")
+        option = re.compile(r"\{\w*Gender\}\|gender\(([^()]*)\)|<Gender\s+M=\{([^{}]*)\}\s+F=\{([^{}]*)\}>")
+        for name in ("pl.csv", "pl_kobieta.csv"):
+            with open(root / name, encoding="utf-8", newline="") as f:
+                for row in csv.DictReader(f):
+                    text = row["text"]
+                    self.assertIsNone(raw.search(text), (name, row["hash"], text))
+                    self.assertIsNone(slash.search(text), (name, row["hash"], text))
+                    for match in option.finditer(text):
+                        for part in filter(None, match.groups()):
+                            self.assertIsNone(english.search(part), (name, row["hash"], text))

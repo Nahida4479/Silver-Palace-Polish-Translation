@@ -1,5 +1,5 @@
 Kontekst gry Silver Palace (dopisuj własne fakty, każda linia to jedna zasada):
-- Gracz to Detective (Detektyw), jego płeć wybiera gracz. Gdy tekst ma znacznik płci (np. <Gender M={she} F={he}>), zostaw go bez zmian. Gdy płci nie widać, używaj form bez płci albo "Detektyw".
+- Gracz to Detective (Detektyw), jego płeć wybiera gracz. Gdy tekst ma znacznik płci (np. <Gender M={she} F={he}> albo {PlayerGender}|gender(he,she)), zostaw jego zapis bez zmian (bez spacji, słowo gender po angielsku), ale słowa w środku przetłumacz na polski i wpisz tam całe wyrażenia zależne od płci, np. <Gender M={musiała} F={musiał}>. Nigdy nie pisz form z ukośnikiem ani nawiasem (zrobił/a, zrobił(a), Pan/Pani). Gdy płci nie widać, używaj form bez płci albo "Detektyw".
 - Detektyw ma rodzeństwo bliźniacze: Munin to siostra (starsza), Hugin to brat (młodszy). Gdy tekst mówi o Munin, używaj żeńskich form (siostra, ona, zrobiła). Gdy o Hugin, męskich (brat, on, zrobił).
 - Angielskie "their sibling" / "they" o jednej osobie to najczęściej jedna postać, nie grupa: wybierz formę rodzaju właściwą dla tej postaci (z imienia lub kontekstu), zamiast liczby mnogiej. Jeśli rodzaju nie da się ustalić, użyj "rodzeństwo" albo zdania bez rodzaju.
 - Gdy tekst wyraźnie mówi o grupie (they, the nobles, the guards), używaj liczby mnogiej.

@@ -55,7 +55,8 @@ class Matcher:
             token = key(clean(en, female))
             if token and pl:
                 self.choices[token] = compact.get(token, clean(pl, female))
-        cleaned = [(clean(en, female), pl) for en, pl in pairs]
+        cleaned = [(clean(en, female), None if pl and "{" in pl and not any(
+            c.isalpha() for c in clean(pl, female)) else pl) for en, pl in pairs]
         self.exact = {}
         for source, pl in sorted(cleaned, key=lambda pair: (pair[1] is None, "{" in pair[0])):
             k = key(source)
@@ -938,9 +939,10 @@ class Reader(threading.Thread):
                             continue
                         if missing_since is None:
                             missing_since = now - (time.perf_counter() - started)
-                        # End at once if the letters are gone as well.
-                        # Without that evidence, tolerate a short OCR gap.
-                        if points is not None or now - missing_since >= MISS_GRACE:
+                        # End promptly if we have visual evidence that the line
+                        # vanished. Without it, tolerate a longer OCR gap.
+                        grace = .22 if points is not None else MISS_GRACE
+                        if now - missing_since >= grace:
                             hidden = (visible, now)
                             with self.lock:
                                 self.points = None

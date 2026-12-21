@@ -195,18 +195,20 @@ class CaptureTest(unittest.TestCase):
         r.on_error.assert_not_called()
         self.assertEqual(shown, [a, [], b, [], a, a])
 
-    def test_missing_letters_and_empty_reading_hide_at_once(self):
+    def test_one_noisy_frame_does_not_hide_until_short_grace(self):
         r = self.reader
         r.jobs = queue.Queue()
         r.load_engine = Mock()
         image = np.zeros((90, 180, 4), dtype=np.uint8)
         image[42:60, 45:138:6, :3] = 238
         line = [(("Kwestia.", "speech", 1), (0,0,180,90,45,42,138,60), 20)]
-        r.read = Mock(side_effect=[line, []])
+        r.read = Mock(side_effect=[line, [], []])
         r.jobs.put((0, image, (0, 0)))
         r.jobs.put((0, np.zeros_like(image), (0, 0)))
+        r.jobs.put((0, np.zeros_like(image), (0, 0)))
         r.on_text.side_effect = lambda text: None if text else r.stop()
-        r.ocr_loop()
+        with patch("app.subtitles.time.monotonic", side_effect=[0, .1, .4]):
+            r.ocr_loop()
         self.assertEqual([c.args[0] for c in r.on_text.call_args_list], [line, []])
         self.assertIsNone(r.points)
 

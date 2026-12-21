@@ -14,7 +14,7 @@ def is_dialogue(table, id_, text):
 
 
 VARIANT = re.compile(r'<InputTypeOnly Type="Keyboard">(.*?)</InputTypeOnly>', re.S)
-GENDER = re.compile(r"\{(\w*)\}\|(?:gender)?\(([^()]*)\)")
+GENDER = re.compile(r"\{(\w*)\}\s*\|\s*(?:gender|płeć)?\s*\(([^()]*)\)", re.I)
 GENDER_TAG = re.compile(r"<Gender\s+M=\{([^{}]*)\}\s+F=\{([^{}]*)\}>")
 TAG = re.compile(r"<[^<>]*>")
 SPEAKER = re.compile(r"[^:|]{1,30}\|[^:|]{1,40}:\s*")
@@ -26,7 +26,7 @@ def clean(text, female=False):
     text = variant.group(1) if variant else text
 
     def pick(match):
-        options = match.group(2).split(",")
+        options = [option.strip() for option in match.group(2).split(",")]
         return options[min(int(female != ("Second" in match.group(1))), len(options) - 1)]
 
     text = GENDER_TAG.sub(lambda m: m.group(2 if female else 1), GENDER.sub(pick, text))
