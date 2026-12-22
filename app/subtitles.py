@@ -33,6 +33,7 @@ MAX_JOIN = 4
 PARTIAL_MIN = 5
 LOOKAHEAD = 4
 WRAP_EM = 24
+LETTER_EM = .36
 RED = "#240e1e"
 KEY = "#010203"
 MISSING = "\0"
@@ -74,6 +75,9 @@ class Matcher:
                 if pl is not None:
                     pl = NAMES.sub(lambda m: SIBLING if m.group(1) else PLAYER, pl)
                 self.exact.setdefault(k, clean(pl, female) if pl is not None else MISSING + source)
+        self.length = {}
+        for source, _ in cleaned:
+            self.length.setdefault(key(source), len(" ".join(source.split())))
         self.order, self.pos = [], {}
         for source, _ in cleaned:
             k = key(source)
@@ -858,6 +862,32 @@ class Reader(threading.Thread):
             return edge
         return ox + start + max(int(gold[-1])+2, int(after[0])-max(3, h//5))
 
+    @staticmethod
+    def line_start(image, box, ox, oy):
+        """Follow white letters left of an OCR fragment back to where its line starts."""
+        import numpy as np
+        left, top, _, bottom = box[4:]
+        h, x = bottom - top, left - ox
+        if h < 8 or x <= 0 or bottom <= oy:
+            return left
+        strip = image[max(0, top - oy):bottom - oy, :x, :3]
+        if not strip.size:
+            return left
+        b, g, r = strip.astype(np.int16).transpose(2, 0, 1)
+        white = ((b > 150) & (g > 150) & (r > 150) & (abs(r - b) < 35)).sum(axis=0) >= 2
+        gold = ((r > 145) & (g > 120) & (r - b > 42) & (g - b > 22)).sum(axis=0) >= 2
+        start, gap = x, 0
+        for c in range(x - 1, -1, -1):
+            if gold[c]:
+                break
+            if white[c]:
+                start, gap = c, 0
+            else:
+                gap += 1
+                if gap > 1.2 * h:
+                    break
+        return ox + start if start < x else left
+
     def match_rows(self, rows, shape, image, ox, oy, span):
         # Filter before joining OCR lines so adjacent keys cannot form a dialogue prefix.
         lines = []
@@ -970,6 +1000,9 @@ class Reader(threading.Thread):
         if panel and speaker_edge == ox:
             row, box, size = panel[0]
             panel = [(row, (*box[:4], ox, *box[5:]), size)]
+        elif panel:
+            row, box, size = panel[0]
+            panel = [(row, (*box[:4], self.line_start(image, box, ox, oy), *box[5:]), size)]
         if choice_bottom and not panel:
             self.menu_visible = True
         return panel
@@ -1394,15 +1427,15 @@ class Bubbles:
             self.draw(win, canvas, text, box, line_h)
 
     def enlarge(self, win, canvas, box):
-        """Cover more of the English line without moving or re-wrapping the Polish text."""
+        """Cover more of the English line without re-wrapping the Polish text."""
         x1, y1, x2, y2, left, top, right, bottom = box
         x, y, w, h = self.last_bounds
         nx, ny = min(x, max(x1, left - 2)), min(y, max(y1, top - 2))
-        grown = (nx, ny, min(max(x + w, right + 4), x2) - nx, min(max(y + h, bottom + 4), y2) - ny)
+        grown = (nx, ny, min(max(x + w, right + 2), x2) - nx, min(max(y + h, bottom + 2), y2) - ny)
         if grown != self.last_bounds:
             self.last_bounds = grown
-            if (nx, ny) != (x, y):
-                canvas.move("translation", x - nx, y - ny)
+            px, py, ty = canvas.placing
+            canvas.coords(canvas.label, px, py + max(0, (grown[3] - ty - py) // 2))
             canvas.configure(width=grown[2], height=grown[3])
             bubble_style.paint(canvas, grown[2], grown[3], self.colors)
             win.geometry(f"{grown[2]}x{grown[3]}+{nx}+{ny}")
@@ -1452,6 +1485,7 @@ class Bubbles:
                 h = min(max(h, bottom-y+4), y2-y)
             self.last_bounds = (x, y, w, h)
             canvas.frozen = (text, self.colors)
+            canvas.label, canvas.placing = label, (px, py, ty)
             canvas.configure(width=w, height=h)
             canvas.coords(label, px, py + max(0, (h - ty - py) // 2))
             bubble_style.paint(canvas, w, h, self.colors)
@@ -1472,6 +1506,41 @@ class Bubbles:
         """Hide a line that was kept on screen to be read, once its reading time is over."""
         if self.hide_at is not None and time.monotonic() >= self.hide_at:
             self.show([], at_once=True)
+
+    def reserve(self, row, box, line_h):
+        """Room for the whole English line, from its known length, before the game has typed it out."""
+        if len(box) != 8 or row[2] >= 1 or not row[1]:
+            return box
+        x1, y1, x2, y2, left, top, right, bottom = box
+        rows = max(1, round((bottom - top) / max(1, line_h * 1.4)))
+        letter = getattr(self, "letter", None) or LETTER_EM * (bottom - top) / rows
+        full = round(self.chars(row[1]) * letter) + 6
+        if row[2] >= .4:
+            full = max(full, round((right - left) / row[2]))
+        full = max(full, right - left)
+        if left - x1 <= 3*line_h:
+            width = min(x2 - left, full)
+            start_x = left
+        else:
+            width = min(x2 - x1, max(abs(x1 + x2 - 2*left), full))
+            start_x = min(left, (x1 + x2 - width) // 2)
+        if left - x1 <= 3*line_h and full > (x2-left) * 1.15 and rows == 1:
+            bottom = min(y2, bottom + max(line_h, bottom-top))
+        return (x1, y1, x2, y2, start_x, top, start_x + width, bottom)
+
+    def chars(self, source):
+        return getattr(self, "lengths", {}).get(source) or round(len(source) * 1.25)
+
+    def learn(self, row, box, line_h):
+        """Remember how wide one letter of English is in this game window."""
+        if len(box) != 8 or row[2] < 1 or len(row[1]) < 8:
+            return
+        rows = max(1, round((box[7] - box[5]) / max(1, line_h * 1.4)))
+        if rows > 1:
+            return
+        seen = (box[6] - box[4] - 6) / self.chars(row[1])
+        old = getattr(self, "letter", None)
+        self.letter = seen if old is None else old * .7 + seen * .3
 
     def show(self, found, at_once=False):
         if found:
@@ -1508,9 +1577,12 @@ class Bubbles:
                 # none of it shows around the window.
                 if self.last_bounds:
                     x, y, w, h = self.last_bounds
+                    self.learn(found[0][0], new, found[0][2])
+                    inside = new[4]+1 >= x and new[5]+1 >= y and new[6] <= x+w-1 and new[7] <= y+h-1
+                    new = new if inside else self.reserve(found[0][0], new, found[0][2])
                     l, t = min(old[4], new[4]), min(old[5], new[5])
                     r, b = max(old[6], new[6]), max(old[7], new[7])
-                    if not (l+1 >= x and t+1 >= y and r <= x+w-1 and b <= y+h-1):
+                    if not inside:
                         row, _, size = self.shown[0]
                         box = (*old[:4], l, t, r, b)
                         self.shown = [(row, box, size)]
@@ -1520,20 +1592,9 @@ class Bubbles:
                 return
         elif found and found[0][0][2] < 1 and len(found[0][1]) == 8:
             row, box, line_h = found[0]
-            x1, y1, x2, y2, left, top, right, bottom = box
-            # Reserve space for the full source from the first partial read.
-            # Mirror the start of the line around the game's dialogue centre.
-            full = round((right - left) / max(row[2], 0.01))
-            if left - x1 <= 3*line_h:
-                width = min(x2 - left, max(right - left, full))
-                start_x = left
-            else:
-                width = min(x2 - x1, max(abs(x1 + x2 - 2*left), full))
-                start_x = min(left, (x1 + x2 - width) // 2)
-            if left - x1 <= 3*line_h and full > x2-left:
-                bottom = min(y2, bottom + max(line_h, bottom-top))
-            box = (x1, y1, x2, y2, start_x, top, start_x + width, bottom)
-            found = [(row, box, line_h)]
+            found = [(row, self.reserve(row, box, line_h), line_h)]
+        elif found:
+            self.learn(*found[0])
         if found == self.shown:
             return
         if found and len(found) == len(self.shown):

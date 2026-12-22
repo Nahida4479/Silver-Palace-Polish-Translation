@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from app import bubble_style, subtitles, theme
+from common.dialogue import key
 
 
 class DisplayTest(unittest.TestCase):
@@ -85,7 +86,7 @@ class DisplayTest(unittest.TestCase):
         self.assertGreaterEqual(x + w, 1082)
 
     @patch("app.bubble_style.paint")
-    def test_a_late_first_letter_widens_the_bubble_to_the_left_without_moving_the_text(self, paint):
+    def test_a_late_first_letter_widens_the_bubble_to_the_left_and_keeps_the_text_padded(self, paint):
         bubbles, win, canvas = self.bubble((7, 4, 49, 24))
         area = (420, 470, 1500, 620)
         bubbles.show([(("Hmm?", "hmm", .7), (*area, 448, 478, 492, 502), 20)])
@@ -93,7 +94,8 @@ class DisplayTest(unittest.TestCase):
         bubbles.show([(("Hmm?", "hmm", 1), (*area, 430, 478, 492, 502), 20)])
         w, h, x, y = self.geometry(win)
         self.assertEqual(x, 428)
-        canvas.move.assert_called_once_with("translation", x0 - 428, 0)
+        canvas.move.assert_not_called()
+        self.assertEqual(canvas.coords.call_args.args[1], canvas.coords.call_args_list[0].args[1])
         canvas.create_text.assert_called_once()
 
     @patch("app.bubble_style.paint")
@@ -125,7 +127,7 @@ class DisplayTest(unittest.TestCase):
             bubbles.show([((text, source, fraction), (*viewport, 400, 500, right, bottom), 20)])
         canvas.create_text.assert_called_once()
         canvas.itemconfigure.assert_not_called()
-        self.assertEqual({c.args[1:] for c in canvas.coords.call_args_list}, {(9, 5)})
+        self.assertEqual({c.args[1] for c in canvas.coords.call_args_list}, {9})
         places = {c.args[0].split("+", 1)[1] for c in win.geometry.call_args_list}
         sizes = [tuple(map(int, c.args[0].split("+")[0].split("x"))) for c in win.geometry.call_args_list]
         self.assertEqual(len(places), 1)
@@ -146,8 +148,8 @@ class DisplayTest(unittest.TestCase):
             box = (*viewport, 400, 500, right, bottom)
             bubbles.show([((text, "waitamomentplease", fraction), box, 20)])
         self.assertEqual([c.args[0] for c in win.geometry.call_args_list],
-                         ["404x49+398+488", "406x68+398+488"])
-        self.assertEqual(canvas.coords.call_args.args[1:], (9, 5))
+                         ["404x49+398+488", "404x66+398+488"])
+        self.assertEqual(canvas.coords.call_args.args[1:], (9, 13))
         canvas.create_text.assert_called_once()
         self.assertEqual(canvas.create_text.call_args.kwargs["text"], text)
         canvas.itemconfigure.assert_not_called()
@@ -268,11 +270,11 @@ class DisplayTest(unittest.TestCase):
         bubbles.make = Mock(return_value=(win, canvas))
         canvas.bbox.return_value = (9, 5, 300, 30)
         box = (420, 600, 1650, 760, 420, 640, 520, 665)
-        bubbles.show([(("(Ma nadzieję, że pociąg pomoże…)", "hehopes", .25), box, 20)])
-        self.assertEqual(win.geometry.call_args.args[0], "404x35+420+635")
+        bubbles.show([(("(Ma nadzieję, że pociąg pomoże…)", "hehopesthetrainwillhelphim", .25), box, 20)])
+        self.assertEqual(win.geometry.call_args.args[0], "309x35+420+635")
         self.assertEqual(canvas.create_text.call_args.kwargs["width"], 480-18)
-        bubbles.show([(("(Ma nadzieję, że pociąg pomoże…)", "hehopes", 1), (*box[:6], 900, 665), 20)])
-        self.assertEqual(win.geometry.call_args.args[0], "484x35+420+635")
+        bubbles.show([(("(Ma nadzieję, że pociąg pomoże…)", "hehopesthetrainwillhelphim", 1), (*box[:6], 900, 665), 20)])
+        self.assertEqual(win.geometry.call_args.args[0], "482x35+420+635")
 
     def test_no_long_paragraph_above_new_question(self):
         with patch("sys.platform","win32"):
@@ -343,3 +345,116 @@ class DisplayTest(unittest.TestCase):
                 self.assertGreater(portrait.getpixel((26, 26))[1], 120)
                 self.assertLess(portrait.getpixel((26, 26))[2], 10)
                 self.assertEqual(portrait.getpixel((0, 0))[3], 0)
+
+
+class TextCanvas:
+    """Measures text roughly like Tk: half the font size per letter, wrapped at the given width."""
+
+    def __init__(self):
+        self.created, self.placed, self.item = 0, [], {}
+
+    def create_text(self, x, y, **options):
+        self.created += 1
+        self.item = dict(options)
+        self.placed.append((x, y))
+        return "label"
+
+    def itemconfigure(self, _, **options):
+        self.item.update(options)
+
+    def bbox(self, _):
+        size = -self.item["font"][1]
+        width = len(self.item["text"]) * size * .52
+        lines = max(1, -(-int(width) // max(1, self.item["width"])))
+        x, y = self.placed[-1]
+        return (x, y, x + round(min(width, self.item["width"])), y + round(lines * size * 1.25))
+
+    def coords(self, _, x, y):
+        self.placed.append((x, y))
+
+    def configure(self, **_):
+        pass
+
+    def delete(self, *_):
+        pass
+
+
+class ReplayTest(unittest.TestCase):
+    """Types each English line out letter by letter, the way the game does, and checks the bubble."""
+
+    AREA = (350, 150, 1500, 330)
+    LETTER, WRAP, ROW = 11.5, 900, 28
+
+    def replay(self, english, polish, first_left=None):
+        with patch("sys.platform", "win32"):
+            bubbles = subtitles.Bubbles(Mock(), "Sans")
+        win, canvas = Mock(), TextCanvas()
+        win.winfo_ismapped.return_value = True
+        bubbles.make = Mock(return_value=(win, canvas))
+        source = key(english)
+        bubbles.lengths = {source: len(english)}
+        start, top = self.AREA[0], 175
+        reads = [n for n in range(1, len(english) + 1) if key(english[:n])][::3] + [len(english)]
+        for i, n in enumerate(reads):
+            width = n * self.LETTER
+            rows = 1 + int(width > self.WRAP)
+            right = start + min(width, self.WRAP)
+            left = first_left if first_left and i == 0 else start
+            ratio = min(1, len(key(english[:n])) / len(source)) if n < len(english) else 1
+            box = (*self.AREA, left - 3, top - 3, round(right) + 3, top + rows * self.ROW + 3)
+            bubbles.show([((polish, source, ratio), box, 20)])
+        size, x, y = win.geometry.call_args.args[0].split("+")
+        w, h = map(int, size.split("x"))
+        english_w = min(len(english) * self.LETTER, self.WRAP) + 6
+        english_h = (1 + int(len(english) * self.LETTER > self.WRAP)) * self.ROW + 6
+        text_x0, text_y0, text_x1, text_y1 = canvas.bbox("label")
+        shapes = {c.args[0] for c in win.geometry.call_args_list}
+        return dict(x=int(x), y=int(y), w=w, h=h, english_w=english_w, english_h=english_h,
+                    text_w=text_x1 - text_x0, text_h=text_y1 - text_y0, text_y=text_y0,
+                    created=canvas.created, shapes=len(shapes),
+                    sequence=list(dict.fromkeys(c.args[0] for c in win.geometry.call_args_list)))
+
+    def check(self, english, polish, **options):
+        r = self.replay(english, polish, **options)
+        self.assertEqual(r["created"], 1, "the Polish text is laid out once")
+        self.assertLessEqual(r["shapes"], 2, "at most one correction of the box per line")
+        self.assertEqual(r["x"], self.AREA[0], "starts at the first English letter, right after the name")
+        self.assertGreaterEqual(r["w"], r["english_w"], "covers the whole English line")
+        self.assertGreaterEqual(r["h"], r["english_h"] - 2)
+        fit = max(r["english_w"], r["text_w"] + 2 * 9)
+        self.assertLessEqual(r["w"], max(fit * 1.15, fit + 30), f"no more than the longer of the two lines: {r}")
+        self.assertLessEqual(r["h"], max(r["english_h"], r["text_h"] + 10) + 12, f"no extra rows: {r}")
+        middle = r["text_y"] + r["text_h"] / 2
+        self.assertLessEqual(abs(middle - r["h"] / 2), 6, f"text is centred, not pinned: {r}")
+        return r
+
+    @patch("app.bubble_style.paint")
+    def test_short_line_in_brackets(self, paint):
+        r = self.check("(He's flown into a panic.)", "(Wpadł w panikę.)")
+        self.assertLessEqual(r["h"], 40)
+
+    @patch("app.bubble_style.paint")
+    def test_very_short_line(self, paint):
+        self.check("Hmm?", "Hmm?")
+
+    @patch("app.bubble_style.paint")
+    def test_laughing_line(self, paint):
+        self.check("Heh... Heh, heh heh...", "Heh... Heh, heh heh...")
+
+    @patch("app.bubble_style.paint")
+    def test_one_long_line(self, paint):
+        self.check("Whisky, brandy, rum...! What's your poison?", "Whisky, brandy, rum...! Czym się trujesz?")
+
+    @patch("app.bubble_style.paint")
+    def test_line_that_wraps_onto_a_second_row(self, paint):
+        r = self.check("Relax. You were the first to see the body, right? I only want you to describe the scene to me.",
+                       "Uspokój się. Byłeś pierwszą osobą, która zobaczyła ciało, prawda? Proszę tylko, żebyś opisał mi scenę.")
+        self.assertGreater(r["h"], 2 * self.ROW)
+
+    @patch("app.bubble_style.paint")
+    def test_first_read_of_only_the_right_part_still_ends_level_and_padded(self, paint):
+        r = self.replay("Relax. You were the first to see the body, right? I only want you to describe the scene to me.",
+                        "Uspokój się. Byłeś pierwszą osobą, która zobaczyła ciało, prawda? Proszę tylko, żebyś opisał mi scenę.",
+                        first_left=597)
+        self.assertEqual(r["x"], self.AREA[0])
+        self.assertLessEqual(abs(r["text_y"] + r["text_h"] / 2 - r["h"] / 2), 6)

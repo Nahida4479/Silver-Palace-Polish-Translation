@@ -264,6 +264,17 @@ class CaptureTest(unittest.TestCase):
         r.arm_guess()
         self.assertIsNone(r.guess)
 
+    def test_fragment_of_a_line_is_followed_back_to_the_first_letter_and_stops_at_the_name(self):
+        image = np.zeros((60, 1200, 4), dtype=np.uint8)
+        image[15:38, 100:330:3, :3] = (215, 190, 120)
+        for start in range(350, 1000, 60):
+            image[15:38, start:start + 44:2, :3] = 235
+        box = (0, 0, 1200, 60, 600, 12, 1000, 40)
+        self.assertEqual(subtitles.Reader.line_start(image, box, 0, 0), 350)
+        self.assertEqual(subtitles.Reader.line_start(image, (0, 0, 1200, 60, 350, 12, 1000, 40), 0, 0), 350)
+        image[15:38, 350:590, :3] = 0
+        self.assertEqual(subtitles.Reader.line_start(image, box, 0, 0), 590)
+
     def test_guess_starts_at_a_first_letter_that_is_still_fading_in(self):
         r = self.reader
         r.matcher = subtitles.Matcher(

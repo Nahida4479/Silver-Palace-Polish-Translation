@@ -431,6 +431,7 @@ def gui(auto_subtitles=True, probe=None):
                     self.set_status("Nie udało się włączyć napisów.")
                 return self.log(friendly(error))
             self.bubbles.choice_sources = frozenset(matcher.choices)
+            self.bubbles.lengths = matcher.length
             if self.reader:
                 self.reader.matcher = matcher
                 self.reader.game.game_dir = self.paks.parent.parent if self.paks else None
