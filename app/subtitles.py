@@ -655,6 +655,7 @@ class Reader(threading.Thread):
                             self.jobs.get_nowait()
                         except queue.Empty:
                             pass
+                        self.queued_at = time.perf_counter()
                         self.jobs.put((self.generation, image, offset))
                     del image, result
                     self.stopped.wait(max(.01, CAPTURE_INTERVAL - (time.monotonic() - last_grab)))
@@ -694,7 +695,7 @@ class Reader(threading.Thread):
             height = round(pixels.shape[0] * DET_SIDE / pixels.shape[1])
             pixels = cv2.resize(pixels, (DET_SIDE, height), interpolation=cv2.INTER_AREA)
         pixels = np.ascontiguousarray(pixels[:, :, :3])
-        result, _ = engine(pixels, use_cls=False)
+        result, self.elapse = engine(pixels, use_cls=False)
         panel = self.match_rows(self.lines(result, ox, oy, keep_speaker=True), pixels.shape, image, ox, oy, span)
         if panel or self.menu_visible:
             return panel
@@ -1015,7 +1016,11 @@ class Reader(threading.Thread):
         if not getattr(self.matcher, "choices", None):
             return self.read(engine, image, ox, oy, (ox, ox+w))
         now = time.monotonic()
-        if now >= self.next_choice_scan:
+        # A new line is read first; the answer column waits for the next frame.
+        early = (not self.showing and not self.choices and not getattr(self, "deferred", False)
+                 and now >= self.next_choice_scan and self.dialogue_letters(image))
+        self.deferred = early
+        if now >= self.next_choice_scan and not early:
             self.next_choice_scan = now + (.32 if self.choices else .52)
             options = self.scan_choices(engine, image, ox, oy, now)
             if generation != self.generation:
@@ -1031,6 +1036,12 @@ class Reader(threading.Thread):
         if h - top < 48:
             return []
         return self.read(engine, image[top:, :right], ox, oy+top, (ox, ox+right))
+
+    def dialogue_letters(self, image):
+        h, w = image.shape[:2]
+        top = round(h * (.65-CHOICE_TOP)/(1-CHOICE_TOP))
+        strip = image[top::4, :round(w * .88 / .94):4, :3]
+        return strip.size > 0 and int((strip.min(axis=2) >= TEXT_LEVEL).sum()) >= 12
 
     @staticmethod
     def glyphs(image, box, ox, oy):
@@ -1111,10 +1122,18 @@ class Reader(threading.Thread):
                     continue
                 last_check = started
                 ocr_started = time.perf_counter() if DEBUG else 0
+                self.elapse = None
                 found = self.read_frame(engine, image, ox, oy, generation)
                 if DEBUG:
+                    took = time.perf_counter() - ocr_started
                     self.cost[1] += 1
-                    self.cost[2] += time.perf_counter() - ocr_started
+                    self.cost[2] += took
+                    if found and found[0][0][1] != visible:
+                        parts = list(self.elapse) if isinstance(self.elapse, (list, tuple)) else []
+                        det, _, rec = (parts + [0, 0, 0])[:3]
+                        print(f"OPÓŹNIENIE nowej kwestii: klatka czekała {1000 * (ocr_started - getattr(self, 'queued_at', ocr_started)):.0f} ms, "
+                              f"odczyt {1000 * took:.0f} ms (wykrywanie {1000 * (det or 0):.0f}, rozpoznawanie {1000 * (rec or 0):.0f}, "
+                              f"reszta {1000 * (took - (det or 0) - (rec or 0)):.0f})", flush=True)
                 if self.stopped.is_set() or generation != self.generation:
                     continue
                 if epoch != self.epoch:
