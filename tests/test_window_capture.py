@@ -275,6 +275,44 @@ class CaptureTest(unittest.TestCase):
         image[15:38, 350:590, :3] = 0
         self.assertEqual(subtitles.Reader.line_start(image, box, 0, 0), 590)
 
+    @staticmethod
+    def screen(name):
+        from pathlib import Path
+        from PIL import Image
+        rgb = np.array(Image.open(Path(__file__).parent / "screens" / name).convert("RGB"))
+        return np.ascontiguousarray(rgb[..., ::-1])
+
+    def test_speech_starts_after_the_gold_name_on_real_screens(self):
+        for name, first_white, row in (("maid_fra.png", 333, (10, 34)), ("maid_his_eyes.png", 371, (10, 36))):
+            image = self.screen(name)
+            start = subtitles.Reader.name_end(image[row[0]:row[1]], row[1] - row[0])
+            self.assertLessEqual(abs(start - first_white), 6, name)
+            self.assertLessEqual(start, first_white, name)
+            box = (first_white + 40, row[0], 900, row[1])
+            for estimate in (first_white - 20, first_white + 35):
+                edge = subtitles.Reader.speech_start(image, box, estimate, 0, 0)
+                self.assertLessEqual(abs(edge - first_white), 6, f"{name} from {estimate}")
+
+    def test_gold_right_of_the_speech_is_not_taken_for_the_name(self):
+        image = self.screen("maid_fra.png")
+        image[10:34, 700:760] = (60, 150, 220)
+        self.assertLessEqual(abs(subtitles.Reader.name_end(image[10:34], 24) - 333), 6)
+
+    def test_guess_on_real_screens_starts_after_the_name_and_is_one_row_high(self):
+        for name, first_white, top, stale in (("maid_fra.png", 333, 10, 370), ("maid_his_eyes.png", 371, 10, 499)):
+            r = self.reader
+            r.on_text = Mock()
+            r.showing = False
+            source = key("Frankly, that is something I have tried to forget.")
+            r.guess = (source, "Szczerze mówiąc...", (stale, 0, 1500, 48, stale + 10, top, 900, top + 52), 18, 15,
+                       float("inf"), ("c_scenario_a", "1000001"))
+            r.try_guess(self.screen(name), (0, 0))
+            row, box, _ = r.on_text.call_args.args[0][0]
+            self.assertLessEqual(abs(box[4] - first_white), 6, name)
+            self.assertLess(box[0], first_white, name)
+            self.assertLessEqual(box[7] - box[5], 30, name)
+            self.assertLess(row[2], 1, name)
+
     def test_guess_starts_at_a_first_letter_that_is_still_fading_in(self):
         r = self.reader
         r.matcher = subtitles.Matcher(

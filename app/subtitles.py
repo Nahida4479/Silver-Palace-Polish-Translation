@@ -857,10 +857,12 @@ class Reader(threading.Thread):
             return edge
         # Require more than one bright column. Leave a small margin
         # for the antialiased edge of the first letter, also on wrapped rows.
-        after = white[white > gold[-1]]
-        if len(after) < 2 or after[0] - gold[-1] > h:
-            return edge
-        return ox + start + max(int(gold[-1])+2, int(after[0])-max(3, h//5))
+        # Gold further right (a ribbon, a frame) is not the name.
+        for end in [c for i, c in enumerate(gold) if i + 1 == len(gold) or gold[i + 1] - c > h]:
+            after = white[white > end]
+            if len(after) >= 2 and after[0] - end <= h:
+                return ox + start + max(int(end)+2, int(after[0])-max(3, h//5))
+        return edge
 
     @staticmethod
     def line_start(image, box, ox, oy):
@@ -1191,6 +1193,27 @@ class Reader(threading.Thread):
         self.guess = (nxt, self.matcher.named(self.matcher.exact[nxt]), box, size, ratio,
                       time.monotonic() + 1.2, scene)
 
+    @staticmethod
+    def name_end(row, height):
+        """Where the white speech starts after the gold speaker name and its colon, if a name is there."""
+        import numpy as np
+        if not row.size:
+            return None
+        b, g, r = row[..., :3].astype(np.int16).transpose(2, 0, 1)
+        gold = np.flatnonzero(((r > 145) & (g > 120) & (r - b > 42) & (g - b > 22)).sum(axis=0) >= 2)
+        white = np.flatnonzero(((b > 155) & (g > 155) & (r > 155) & (abs(r - b) < 35)).sum(axis=0) >= 2)
+        run_start = None
+        for i, c in enumerate(gold):
+            if run_start is None:
+                run_start = c
+            last = i + 1 == len(gold) or gold[i + 1] - c > height
+            if last:
+                after = white[(white > c) & (white <= c + 1.2 * height)]
+                if c - run_start >= height and len(after):
+                    return int(max(c + 2, after[0] - max(3, height // 5)))
+                run_start = None
+        return None
+
     def try_guess(self, image, offset):
         """Show the expected line as soon as new letters appear where the last one was."""
         import numpy as np
@@ -1200,23 +1223,27 @@ class Reader(threading.Thread):
             return
         ox, oy = offset
         x1, y1, x2, y2, left, top, right, bottom = box
-        line_h = max(1, bottom - top)
+        line_h = max(8, min(bottom - top, round(size / .68) + 2))
         h, w = image.shape[:2]
-        t0, b0 = max(0, int(top - oy - line_h * .5)), min(h, int(bottom - oy + line_h * 1.6))
-        a0, c0 = max(0, int(x1 - ox)), min(w, int(x2 - ox))
-        band = image[t0:b0:2, a0:c0:2, :3]
-        if not band.size:
+        t, b = max(0, int(top - oy)), min(h, int(top - oy + line_h))
+        c0 = min(w, int(x2 - ox))
+        if b - t < 8 or c0 <= 0:
             return
+        start = self.name_end(image[t:b, :c0], line_h)
+        if start is None:
+            start = max(0, int(min(left, x1) - ox))
+        else:
+            x1 = ox + start - 2
+        band = image[t:b, start:c0, :3]
         bright = band.min(axis=2) >= TEXT_LEVEL
         if int(bright.sum()) < 12:
             return
-        rows, cols = np.nonzero(bright.any(axis=1))[0], np.nonzero(bright.any(axis=0))[0]
-        l, r = a0 + int(cols[0]) * 2, a0 + int(cols[-1]) * 2 + 2
-        t, b = t0 + int(rows[0]) * 2, t0 + int(rows[-1]) * 2 + 2
-        fading = image[t:b, max(a0, l - 2 * line_h):l, :3].min(axis=2) >= TEXT_LEVEL * .7
+        cols = np.flatnonzero(bright.any(axis=0))
+        l, r = start + int(cols[0]), start + int(cols[-1]) + 1
+        fading = image[t:b, max(start, l - 2 * line_h):l, :3].min(axis=2) >= TEXT_LEVEL * .7
         lit = np.flatnonzero(fading.any(axis=0))
         if len(lit):
-            l = max(a0, l - 2 * line_h) + int(lit[0])
+            l = max(start, l - 2 * line_h) + int(lit[0])
         expected = len(nxt) * ratio
         if r - l > expected * 1.3 + 2 * line_h and expected < x2 - ox - l:
             return
@@ -1584,7 +1611,7 @@ class Bubbles:
                     r, b = max(old[6], new[6]), max(old[7], new[7])
                     if not inside:
                         row, _, size = self.shown[0]
-                        box = (*old[:4], l, t, r, b)
+                        box = (min(old[0], new[0]), min(old[1], new[1]), *old[2:4], l, t, r, b)
                         self.shown = [(row, box, size)]
                         self.anchor = self.last_bounds[:2]
                         win, canvas = self.pool[0]
