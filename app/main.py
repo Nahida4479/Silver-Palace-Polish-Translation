@@ -9,7 +9,7 @@ import urllib.error
 import webbrowser
 from pathlib import Path
 
-from app import core, subtitles, updater
+from app import core, ocr_device, subtitles, updater
 from common import config, gamepak
 
 DISCORD_URL = "https://discord.gg/9BDzgDbRa6"
@@ -147,6 +147,7 @@ def gui(auto_subtitles=True, probe=None):
             c.itemconfigure(self.player_button["label"], anchor="w")
             self.bubbles = subtitles.Bubbles(self, family, core.load_state().get("bubble_colors"))
             self.style_button = self.button("Wygląd dymka", lambda: bubble_style.settings(self, self.bubbles), font(12, "bold"))
+            self.ocr_button = self.button(self.ocr_text(), self.toggle_ocr, font(12, "bold"))
             self.note = c.create_text(0, 0, anchor="sw", text=DISCLAIMER, fill="#d9a3ad", font=font(9))
             link_font = font(13, "bold")
             link_font.configure(underline=True)
@@ -237,6 +238,8 @@ def gui(auto_subtitles=True, probe=None):
             left, right = 44, min(int(width * 0.56), 600)
             c.coords(self.style_button["shape"], *rounded(width-216, 22, width-22, 65, 14))
             c.coords(self.style_button["label"], width-119, 43)
+            c.coords(self.ocr_button["shape"], *rounded(width-216, 75, width-22, 118, 14))
+            c.coords(self.ocr_button["label"], width-119, 96)
             c.coords(self.heading, left, 34)
             c.itemconfigure(self.heading, width=right - left)
             c.coords(self.status, left, c.bbox(self.heading)[3] + 12)
@@ -470,6 +473,17 @@ def gui(auto_subtitles=True, probe=None):
             self.canvas.itemconfigure(self.player_icon, image=self.portraits.get(name, ""))
             self.arrange()
             self.set_status(f"Wybrano {name}. Włącz napisy, aby wczytać tłumaczenia tej postaci.")
+
+        def ocr_text(self):
+            return "OCR: procesor" if ocr_device.forced() else "OCR: automatycznie"
+
+        def toggle_ocr(self):
+            ocr_device.set_force_cpu(not ocr_device.forced())
+            self.canvas.itemconfigure(self.ocr_button["label"], text=self.ocr_text())
+            if ocr_device.forced():
+                self.set_status("OCR działa teraz tylko na procesorze.")
+            else:
+                self.set_status("OCR sam wybierze procesor albo kartę graficzną przy następnym włączeniu napisów.")
 
         def do_submit(self):
             core.submit_missing(self.need_paks(), self.log)

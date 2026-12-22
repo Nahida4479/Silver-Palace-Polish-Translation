@@ -702,10 +702,10 @@ class Reader(threading.Thread):
 
     def load_engine(self):
         import cv2
-        from rapidocr_onnxruntime import RapidOCR
+        from app import ocr_device
         cv2.setNumThreads(1)
-        return RapidOCR(intra_op_num_threads=OCR_THREADS, inter_op_num_threads=1,
-                        det_limit_side_len=DET_SIDE, det_limit_type="max")
+        return ocr_device.Engine(intra_op_num_threads=OCR_THREADS, inter_op_num_threads=1,
+                                 det_limit_side_len=DET_SIDE, det_limit_type="max")
 
     @staticmethod
     def dialogue_bounds(width, height):

@@ -33,6 +33,7 @@ def main():
             "--paths", str(ROOT),
             "--hidden-import", "PIL._tkinter_finder",
             "--collect-data", "rapidocr_onnxruntime",
+            "--collect-binaries", "onnxruntime",
             "--hidden-import", "mss",
             *extra,
             "--add-binary", f"{repak}{os.pathsep}.",
