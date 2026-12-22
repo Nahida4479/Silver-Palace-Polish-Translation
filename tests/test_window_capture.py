@@ -1,3 +1,4 @@
+import itertools
 import os
 import queue
 import sys
@@ -879,3 +880,110 @@ class CaptureTest(unittest.TestCase):
             r.ocr_loop()
         r.on_error.assert_not_called()
         self.assertEqual([call.args[0] for call in r.on_text.call_args_list], [line, line, [], next_line])
+
+    def replay(self, steps):
+        """Drive the real dialogue loop through a scene, one screen at a time, as the capture loop does."""
+        r = self.reader
+        r.load_engine = Mock()
+        shown, current, clock = [], [None], [0.0]
+        steps = iter(steps)
+
+        class Screens:
+            def get(self, timeout=None):
+                try:
+                    name, frame, result, text = next(steps)
+                except StopIteration:
+                    r.stop()
+                    raise queue.Empty
+                current[0] = (name, result, text)
+                clock[0] += .25
+                for _ in range(2):
+                    r.watch(frame)
+                return 0, frame, (0, 0)
+
+            def get_nowait(self):
+                raise queue.Empty
+
+        def read(*args):
+            name, result, text = current[0]
+            r.saw_text = text
+            return result
+        r.jobs = Screens()
+        r.read = Mock(side_effect=read)
+        def show(text):
+            if not shown or shown[-1][1] != text:
+                shown.append((current[0][0], text))
+        r.on_text.side_effect = show
+        r.stopped.wait = Mock()
+        with patch("app.subtitles.time.monotonic", side_effect=lambda: clock[0]), \
+                patch("app.subtitles.time.perf_counter", side_effect=lambda: clock[0]):
+            r.ocr_loop()
+        r.on_error.assert_not_called()
+        return shown
+
+    @staticmethod
+    def lettering(*rows):
+        frame = np.zeros((90, 180, 4), dtype=np.uint8)
+        for top, left, right, step in rows:
+            frame[top:top+12, left:right:step, :3] = 238
+        return frame
+
+    def test_whole_scene_shows_each_line_once_and_never_keeps_an_old_one(self):
+        two_rows = self.lettering((30, 45, 150, 6), (50, 45, 150, 6))
+        short = self.lettering((70, 45, 90, 5))
+        both = self.lettering((30, 45, 150, 6), (50, 45, 150, 6), (70, 45, 90, 5))
+        empty = self.lettering()
+        a = [(("Dwie linijki.", "a", 1), (0, 0, 180, 90, 45, 30, 150, 62), 20)]
+        b = [(("Krótka.", "b", 1), (0, 0, 180, 90, 45, 70, 90, 82), 20)]
+        steps = ([("A", two_rows, a, True)] * 3
+                 + [("B", short, b, True)] * 3
+                 + [("cisza", empty, [], False)] * 3
+                 + [("opcje", empty, [], True)] * 2
+                 + [("A znowu", two_rows, a, True)] * 2
+                 + [("A pod B", both, b, True)] * 2)
+        shown = self.replay(steps)
+        self.assertEqual(shown, [("A", a), ("B", []), ("B", b), ("cisza", []), ("A znowu", a), ("A pod B", b)])
+
+    def test_line_that_reads_as_other_text_is_not_kept_on_screen(self):
+        page = self.lettering((30, 45, 150, 6), (50, 45, 150, 6))
+        a = [(("Dwie linijki.", "a", 1), (0, 0, 180, 90, 45, 30, 150, 62), 20)]
+        shown = self.replay([("A", page, a, True)] + [("inny tekst", page, [], True)] * 16)
+        self.assertEqual(shown, [("A", a), ("inny tekst", [])])
+        self.assertIsNone(self.reader.points)
+        self.assertFalse(self.reader.showing)
+
+    def test_unreadable_frames_alone_never_hide_a_line_that_is_still_there(self):
+        page = self.lettering((30, 45, 150, 6), (50, 45, 150, 6))
+        a = [(("Dwie linijki.", "a", 1), (0, 0, 180, 90, 45, 30, 150, 62), 20)]
+        shown = self.replay([("A", page, a, True)] + [("nic", page, [], False)] * 16)
+        self.assertEqual(shown, [("A", a)])
+
+    @patch("sys.platform", "linux")
+    def test_game_leaving_the_front_hides_the_line_at_once_and_stops_reading(self):
+        r = self.reader
+        frame = self.lettering((30, 45, 150, 6))
+        polls = iter([self.rect, self.rect, False, False])
+        asked = []
+        def poll():
+            try:
+                asked.append(next(polls))
+            except StopIteration:
+                r.stop()
+                asked.append(None)
+            return asked[-1]
+        grabs = []
+        def grab(sct, rect):
+            grabs.append(len(asked))
+            r.showing = True
+            return frame, (0, 0)
+        r.game.poll = Mock(side_effect=poll)
+        r.grab = Mock(side_effect=grab)
+        r.stopped.wait = Mock()
+        with patch("app.subtitles.threading.Thread"):
+            r.run()
+        r.on_error.assert_not_called()
+        self.assertEqual([c.args[0] for c in r.on_text.call_args_list], [subtitles.HIDE_NOW])
+        self.assertFalse(r.showing)
+        self.assertTrue(grabs)
+        self.assertLess(max(grabs), 3, "no screen is read while the game is not in front")
+

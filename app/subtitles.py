@@ -24,6 +24,7 @@ TEXT_LEVEL = 200
 SLOW_INTERVAL = 0.32
 MISS_GRACE = .16
 REAPPEAR_GUARD = 1.5
+UNCONFIRMED_READS, UNCONFIRMED_LIMIT = 3, 2.4
 RECHECK_INTERVAL = 1.5
 DET_SIDE = 960
 CHOICE_TOP = .16
@@ -454,6 +455,7 @@ class Reader(threading.Thread):
         self.retry_ocr = threading.Event()
         self.points = None
         self.misses = 0
+        self.saw_text = False
         self.epoch = 0
         self.lock = threading.Lock()
 
@@ -553,6 +555,19 @@ class Reader(threading.Thread):
         if current.shape != pixels.shape:
             return False
         return np.abs(current.astype(np.int16) - pixels).mean() < STILL
+
+    @staticmethod
+    def bright(image):
+        return image[::2, ::2, :3].min(axis=2) >= TEXT_LEVEL
+
+    @classmethod
+    def new_letters(cls, image, letters):
+        """Another line can appear beside the one on screen, outside the part watched for it."""
+        import numpy as np
+        if letters is None:
+            return True
+        now = cls.bright(image)
+        return now.shape != letters.shape or np.count_nonzero(now & ~letters) > max(12, letters.sum() * .02)
 
     @staticmethod
     def has_text(roi):
@@ -817,6 +832,7 @@ class Reader(threading.Thread):
             pixels = cv2.resize(pixels, (DET_SIDE, height), interpolation=cv2.INTER_AREA)
         pixels = np.ascontiguousarray(pixels[:, :, :3])
         result, self.elapse = engine(pixels, use_cls=False)
+        self.saw_text = bool(result)
         panel = self.match_rows(self.lines(result, ox, oy, keep_speaker=True), pixels.shape, image, ox, oy, span)
         if panel or self.menu_visible or self.pending_speech:
             return panel
@@ -1423,7 +1439,8 @@ class Reader(threading.Thread):
             confirm_return = False
             epoch = self.epoch
             settled = False
-            reference = None
+            reference = letters = None
+            unconfirmed, confirmed_at = 0, 0.0
             while not self.stopped.is_set():
                 try:
                     generation, image, (ox, oy) = self.jobs.get(timeout=0.2)
@@ -1436,6 +1453,7 @@ class Reader(threading.Thread):
                         self.guess = self.guessed = None
                     last_generation = generation
                     last_check = 0.0
+                    unconfirmed = 0
                     missing_since = visible = hidden = None
                     confirm_return = False
                 if epoch != self.epoch:
@@ -1451,11 +1469,13 @@ class Reader(threading.Thread):
                 waited = started - last_check
                 if (self.showing and points is not None and self.still_visible(image, points)
                         and (waited < .23 or (settled and not self.choices and waited < SETTLED_RECHECK
-                                              and self.same_text(image, reference)))):
+                                              and self.same_text(image, reference)
+                                              and not self.new_letters(image, letters)))):
                     continue
                 last_check = started
                 ocr_started = time.perf_counter() if DEBUG else 0
                 self.elapse = None
+                self.saw_text = False
                 found = self.read_frame(engine, image, ox, oy, generation)
                 if DEBUG:
                     took = time.perf_counter() - ocr_started
@@ -1487,6 +1507,7 @@ class Reader(threading.Thread):
                     # A fading line can briefly be recognized again after it has gone.
                     source = found[0][0][1]
                     self.judge_guess(source)
+                    unconfirmed, confirmed_at = 0, now
                     if (self.showing and visible and source != visible and
                             found[0][0][2] < 1 and source in visible and
                             self.still_visible(image, points)):
@@ -1505,6 +1526,7 @@ class Reader(threading.Thread):
                         points = self.glyphs(image, found[0][1], ox, oy)
                     settled = found[0][0][2] >= 1
                     reference = self.text_pixels(image, points)
+                    letters = self.bright(image)
                     with self.lock:
                         if epoch != self.epoch:
                             self.retry_ocr.set()
@@ -1521,6 +1543,18 @@ class Reader(threading.Thread):
                         # have gone several seconds without needing another OCR pass.
                         if self.still_visible(image, points):
                             missing_since = None
+                            if self.saw_text and visible is not None:
+                                unconfirmed += 1
+                                if unconfirmed >= UNCONFIRMED_READS and now - confirmed_at >= UNCONFIRMED_LIMIT:
+                                    if DEBUG:
+                                        print(f"TŁUMACZENIE: {unconfirmed} odczyty nie potwierdziły kwestii na ekranie, chowam ją",
+                                              flush=True)
+                                    unconfirmed, hidden = 0, (visible, now)
+                                    self.judge_guess(None)
+                                    with self.lock:
+                                        self.points = None
+                                        self.emit([])
+                                    self.retry_ocr.set()
                             continue
                         if missing_since is None:
                             missing_since = now - (time.perf_counter() - started)

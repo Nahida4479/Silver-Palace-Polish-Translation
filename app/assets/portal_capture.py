@@ -2,6 +2,7 @@
 import mmap
 import os
 import sys
+import time
 import uuid
 
 import gi
@@ -62,16 +63,49 @@ def node_source(node):
     return f"pipewiresrc path={int(node)}" if node.isdigit() else f"pipewiresrc target-object={node}"
 
 
-def on_demand(source, width, height, left, top, shared, commands):
-    """gamescope draws an extra frame for the stream at every refresh while the stream runs.
-    Run it only for each requested frame. If it does not resume, fall back to a running stream."""
+def pipeline_for(source, width, height, left, top, rate=None):
+    limit = f"videorate drop-only=true max-rate={rate} ! " if rate else ""
     pipeline = Gst.parse_launch(
-        f"{source} ! videorate drop-only=true max-rate=15 ! videoscale ! "
+        f"{source} ! {limit}videoscale ! "
         f"video/x-raw,width={width},height={height},pixel-aspect-ratio=1/1 ! "
         f"videocrop left={left} top={top} ! videoconvert ! video/x-raw,format=BGRx ! "
         "appsink name=frames drop=true max-buffers=1 sync=false enable-last-sample=false")
     frames = pipeline.get_by_name("frames")
-    held, misses, running = False, 0, False
+    arrivals = {}
+
+    def arrived(_pad, info):
+        buf = info.get_buffer()
+        if buf is not None:
+            arrivals[buf.pts] = time.monotonic()
+            if len(arrivals) > 32:
+                for old in sorted(arrivals, key=arrivals.get)[:16]:
+                    arrivals.pop(old, None)
+        return Gst.PadProbeReturn.OK
+
+    frames.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, arrived)
+    return pipeline, frames, arrivals
+
+
+def fresh_sample(frames, arrivals, since, wait):
+    """The newest sample that reached the sink after `since`. Older ones are a picture of the past."""
+    deadline = time.monotonic() + wait
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        sample = frames.try_pull_sample(int(left * Gst.SECOND))
+        if sample is None:
+            return None
+        if arrivals.get(sample.get_buffer().pts, 0.0) >= since:
+            return sample
+
+
+def on_demand(source, width, height, left, top, shared, commands):
+    """gamescope draws an extra frame for the stream at every refresh while the stream runs.
+    Run it only for each requested frame. If it does not resume, fall back to a running stream.
+    Only a frame that arrived after the request is reported: a held or queued one shows the past."""
+    pipeline, frames, arrivals = pipeline_for(source, width, height, left, top)
+    misses, running = 0, False
     served = fresh = 0
     try:
         pipeline.set_state(Gst.State.PLAYING)
@@ -79,25 +113,26 @@ def on_demand(source, width, height, left, top, shared, commands):
             if command == "pause\n":
                 pipeline.set_state(Gst.State.PAUSED)
                 continue
-            if not running:
-                while frames.try_pull_sample(0):
-                    pass
-            pipeline.set_state(Gst.State.PLAYING)
-            wait = Gst.SECOND // 20 if running and held else Gst.SECOND // 4 if held else Gst.SECOND
-            sample = frames.try_pull_sample(wait)
-            if not running:
+            asked = time.monotonic()
+            if running:
+                pipeline.set_state(Gst.State.PLAYING)
+                sample = fresh_sample(frames, arrivals, asked - .2, .25)
+            else:
+                pipeline.set_state(Gst.State.PLAYING)
+                sample = fresh_sample(frames, arrivals, asked, .25 if served else 1)
                 misses = 0 if sample is not None else misses + 1
-                running = misses >= 3
-                if running:
+                if misses >= 3:
+                    running = True
                     pipeline.set_state(Gst.State.NULL)
+                    pipeline, frames, arrivals = pipeline_for(source, width, height, left, top, rate=15)
                     pipeline.set_state(Gst.State.PLAYING)
                 else:
                     pipeline.set_state(Gst.State.PAUSED)
+            served += 1
             if sample is None:
                 if frames.is_eos() or pipeline.get_bus().pop_filtered(Gst.MessageType.ERROR):
                     raise RuntimeError("Zakończono strumień PipeWire.")
-                print("ok" if held else "wait", flush=True)
-                served += held
+                print("wait", flush=True)
                 continue
             buf = sample.get_buffer()
             ok, data = buf.map(Gst.MapFlags.READ)
@@ -107,15 +142,14 @@ def on_demand(source, width, height, left, top, shared, commands):
                 if data.size != len(shared):
                     raise RuntimeError("Niezgodny rozmiar klatki PipeWire.")
                 shared[:] = data.data
-                held = True
             finally:
                 buf.unmap(data)
-            served, fresh = served + 1, fresh + 1
+            fresh += 1
             print("ok", flush=True)
     finally:
         pipeline.set_state(Gst.State.NULL)
         if os.environ.get("SPOLSZCZENIE_DEBUG"):
-            print(f"PipeWire: {fresh} nowych z {served} klatek, strumień "
+            print(f"PipeWire: {fresh} świeżych z {served} próśb o klatkę, strumień "
                   f"{'cały czas włączony' if running else 'włączany na każdą klatkę'}", file=sys.stderr, flush=True)
 
 
