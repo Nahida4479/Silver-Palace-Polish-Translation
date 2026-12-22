@@ -1180,6 +1180,10 @@ class Reader(threading.Thread):
         rows, cols = np.nonzero(bright.any(axis=1))[0], np.nonzero(bright.any(axis=0))[0]
         l, r = a0 + int(cols[0]) * 2, a0 + int(cols[-1]) * 2 + 2
         t, b = t0 + int(rows[0]) * 2, t0 + int(rows[-1]) * 2 + 2
+        fading = image[t:b, max(a0, l - 2 * line_h):l, :3].min(axis=2) >= TEXT_LEVEL * .7
+        lit = np.flatnonzero(fading.any(axis=0))
+        if len(lit):
+            l = max(a0, l - 2 * line_h) + int(lit[0])
         expected = len(nxt) * ratio
         if r - l > expected * 1.3 + 2 * line_h and expected < x2 - ox - l:
             return
@@ -1393,12 +1397,15 @@ class Bubbles:
         """Cover more of the English line without moving or re-wrapping the Polish text."""
         x1, y1, x2, y2, left, top, right, bottom = box
         x, y, w, h = self.last_bounds
-        grown = (x, y, min(max(w, right - x + 4), x2 - x), min(max(h, bottom - y + 4), y2 - y))
+        nx, ny = min(x, max(x1, left - 2)), min(y, max(y1, top - 2))
+        grown = (nx, ny, min(max(x + w, right + 4), x2) - nx, min(max(y + h, bottom + 4), y2) - ny)
         if grown != self.last_bounds:
             self.last_bounds = grown
+            if (nx, ny) != (x, y):
+                canvas.move("translation", x - nx, y - ny)
             canvas.configure(width=grown[2], height=grown[3])
             bubble_style.paint(canvas, grown[2], grown[3], self.colors)
-            win.geometry(f"{grown[2]}x{grown[3]}+{x}+{y}")
+            win.geometry(f"{grown[2]}x{grown[3]}+{nx}+{ny}")
         if not self.hidden and not win.winfo_ismapped():
             win.deiconify()
             win.lift()
@@ -1441,8 +1448,8 @@ class Bubbles:
             if getattr(self, "anchor", None):
                 x = min(self.anchor[0], max(area_x, left-2))
                 y = min(self.anchor[1], max(area_y, top-2))
-                w = min(max(w, self.last_bounds[2], right-x+4), x2-x)
-                h = min(max(h, self.last_bounds[3], bottom-y+4), y2-y)
+                w = min(max(w, right-x+4), x2-x)
+                h = min(max(h, bottom-y+4), y2-y)
             self.last_bounds = (x, y, w, h)
             canvas.frozen = (text, self.colors)
             canvas.configure(width=w, height=h)

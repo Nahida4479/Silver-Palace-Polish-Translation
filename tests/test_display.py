@@ -37,6 +37,79 @@ class DisplayTest(unittest.TestCase):
         bubbles.draw(win, canvas, "Dłuższa kwestia " * 9, box, 20)
         win.geometry.assert_called_with("422x88+538+478")
 
+    def test_every_bubble_has_the_plain_thin_border(self):
+        colors = bubble_style.DEFAULT
+        for w, h in ((60, 30), (580, 38), (700, 70), (900, 140)):
+            panel = bubble_style.frame(w, h, colors)
+            inside = panel.getpixel((w // 2, h // 2))
+            self.assertNotEqual(panel.getpixel((1, h // 2)), inside)
+            for x, y in ((w // 2, 5), (w // 2, 7), (10, 10), (w - 11, h - 11)):
+                same_column = panel.getpixel((x, h // 2))
+                self.assertLessEqual(max(abs(a - b) for a, b in zip(panel.getpixel((x, y)), same_column)), 1,
+                                     f"no ornament at {(x, y)} in {w}x{h}")
+
+    def bubble(self, bbox):
+        with patch("sys.platform", "win32"):
+            bubbles = subtitles.Bubbles(Mock(), "Sans")
+        win, canvas = Mock(), Mock()
+        bubbles.make = Mock(return_value=(win, canvas))
+        canvas.bbox.return_value = bbox
+        return bubbles, win, canvas
+
+    @staticmethod
+    def geometry(win):
+        size, x, y = win.geometry.call_args.args[0].split("+")
+        w, h = map(int, size.split("x"))
+        return w, h, int(x), int(y)
+
+    @patch("app.bubble_style.paint")
+    def test_very_short_line_covers_all_of_it_and_none_of_the_name(self, paint):
+        bubbles, win, canvas = self.bubble((7, 4, 49, 24))
+        area = (436, 470, 1500, 620)
+        bubbles.show([(("Hmm?", "hmm", 1), (*area, 438, 478, 492, 502), 20)])
+        w, h, x, y = self.geometry(win)
+        self.assertEqual(x, 436)
+        self.assertGreaterEqual(x + w, 492 + 2)
+        self.assertLessEqual(h, 34)
+        self.assertLessEqual(abs((y + h / 2) - 490), 3)
+
+    @patch("app.bubble_style.paint")
+    def test_long_line_starts_at_its_first_letter_and_stays_inside_the_dialogue_area(self, paint):
+        bubbles, win, canvas = self.bubble((7, 4, 700, 24))
+        area = (380, 470, 1500, 620)
+        text = "Whisky, brandy, rum...! Czym się trujesz? Bo ja zawsze wybieram to samo."
+        bubbles.show([((text, "whiskybrandyrumwhatsyourpoison", 1), (*area, 382, 478, 1080, 502), 20)])
+        w, h, x, y = self.geometry(win)
+        self.assertEqual(x, 380)
+        self.assertLessEqual(x + w, 1500)
+        self.assertGreaterEqual(x + w, 1082)
+
+    @patch("app.bubble_style.paint")
+    def test_a_late_first_letter_widens_the_bubble_to_the_left_without_moving_the_text(self, paint):
+        bubbles, win, canvas = self.bubble((7, 4, 49, 24))
+        area = (420, 470, 1500, 620)
+        bubbles.show([(("Hmm?", "hmm", .7), (*area, 448, 478, 492, 502), 20)])
+        _, _, x0, _ = self.geometry(win)
+        bubbles.show([(("Hmm?", "hmm", 1), (*area, 430, 478, 492, 502), 20)])
+        w, h, x, y = self.geometry(win)
+        self.assertEqual(x, 428)
+        canvas.move.assert_called_once_with("translation", x0 - 428, 0)
+        canvas.create_text.assert_called_once()
+
+    @patch("app.bubble_style.paint")
+    def test_corrected_shorter_line_gets_its_own_size(self, paint):
+        bubbles, win, canvas = self.bubble((7, 4, 600, 24))
+        area = (380, 470, 1500, 620)
+        bubbles.show([(("Heh... Wiedziałem, że w końcu do mnie wrócisz, detektywie.", "hehiknewyoudcomebacktome", .2),
+                       (*area, 382, 478, 450, 502), 20)])
+        wide = self.geometry(win)[0]
+        canvas.bbox.return_value = (7, 4, 140, 24)
+        bubbles.show([(("Heh... Heh, heh heh...", "hehhehhehheh", 1), (*area, 382, 478, 560, 502), 20)])
+        narrow, h, x, _ = self.geometry(win)
+        self.assertLess(narrow, wide)
+        self.assertEqual(x, 380)
+        self.assertGreaterEqual(x + narrow, 562)
+
     @patch("app.bubble_style.paint")
     def test_one_line_keeps_its_place_and_wrapping_while_the_english_types_out(self, paint):
         with patch("sys.platform", "win32"):

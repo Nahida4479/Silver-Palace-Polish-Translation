@@ -264,6 +264,21 @@ class CaptureTest(unittest.TestCase):
         r.arm_guess()
         self.assertIsNone(r.guess)
 
+    def test_guess_starts_at_a_first_letter_that_is_still_fading_in(self):
+        r = self.reader
+        r.matcher = subtitles.Matcher(
+            [("First line here.", "Pierwsza."), ("Hmm?", "Hmm?")],
+            ids=["c_scenario_a:1000001001", "c_scenario_a:1000001002"])
+        r.last = (("Pierwsza.", key("First line here."), 1), (0, 0, 180, 90, 45, 42, 138, 60), 20)
+        r.on_text = Mock()
+        r.arm_guess()
+        frame = np.zeros((90, 180, 4), dtype=np.uint8)
+        frame[44:58, 40:44, :3] = 165
+        frame[44:58, 52:70:2, :3] = 240
+        r.try_guess(frame, (0, 0))
+        box = r.on_text.call_args.args[0][0][1]
+        self.assertEqual(box[4], 40)
+
     def test_too_long_new_line_is_not_guessed_and_options_block_guessing(self):
         r = self.reader
         r.showing = False
