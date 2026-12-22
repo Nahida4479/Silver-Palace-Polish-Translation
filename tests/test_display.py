@@ -99,6 +99,41 @@ class DisplayTest(unittest.TestCase):
         canvas.create_text.assert_called_once()
 
     @patch("app.bubble_style.paint")
+    def test_edgar_reserves_wrap_and_keeps_translation_level_with_name(self, paint):
+        source = "All in good time. I'm intrigued to hear what these theories of yours might be."
+        pl = "Cóż, w swoim czasie. Jestem zaintrygowany, by usłyszeć, jakie są te twoje teorie."
+        for scale in (1, 2):
+            bubbles, win, canvas = self.bubble((8, 5*scale, 735*scale, 29*scale))
+            bubbles.lengths = {key(source): len(source)}
+            positions = []
+            for progress, left, top, right, bottom in ((.05, 294, 154, 335, 184),
+                                                       (.6, 290, 151, 915, 185),
+                                                       (1, 295, 154, 1196, 215)):
+                row = subtitles.Speech(pl, key(source), progress, 169*scale, 30*scale, 18*scale)
+                bounds = tuple(v*scale for v in (left, 70, 1205, 280, left, top, right, bottom))
+                bubbles.show([(row, bounds, 20*scale)])
+                w, h, x, y = self.geometry(win)
+                px, py = canvas.coords.call_args.args[1:]
+                positions.append((x, y, x + px, y + py))
+                self.assertGreaterEqual(y + h, 211*scale)
+                self.assertEqual(x + w, 1205*scale)
+                self.assertEqual(y + py + 12*scale, row.center)
+            self.assertEqual(len(set(positions)), 1)
+            canvas.create_text.assert_called_once()
+
+    @patch("app.bubble_style.paint")
+    def test_unexpected_second_row_extends_only_background(self, paint):
+        bubbles, win, canvas = self.bubble((9, 5, 280, 29))
+        for progress, top, bottom in ((.25, 154, 184), (1, 150, 216)):
+            row = subtitles.Speech("W swoim czasie.", "allingoodtime", progress, 169, 30, 18)
+            bubbles.show([(row, (294, 70, 1205, 280, 294, top, 470, bottom), 20)])
+        self.assertEqual(win.geometry.call_count, 2)
+        canvas.coords.assert_called_once()
+        w, h, x, y = self.geometry(win)
+        self.assertGreaterEqual(y + h, 218)
+        self.assertEqual(y + canvas.coords.call_args.args[2] + 12, 169)
+
+    @patch("app.bubble_style.paint")
     def test_corrected_shorter_line_gets_its_own_size(self, paint):
         bubbles, win, canvas = self.bubble((7, 4, 600, 24))
         area = (380, 470, 1500, 620)

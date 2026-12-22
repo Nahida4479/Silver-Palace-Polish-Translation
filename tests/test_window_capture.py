@@ -288,10 +288,57 @@ class CaptureTest(unittest.TestCase):
             start = subtitles.Reader.name_end(image[row[0]:row[1]], row[1] - row[0])
             self.assertLessEqual(abs(start - first_white), 6, name)
             self.assertLessEqual(start, first_white, name)
+            self.assertEqual(subtitles.Reader.name_end(image[:40], 40), start)
             box = (first_white + 40, row[0], 900, row[1])
             for estimate in (first_white - 20, first_white + 35):
                 edge = subtitles.Reader.speech_start(image, box, estimate, 0, 0)
                 self.assertLessEqual(abs(edge - first_white), 6, f"{name} from {estimate}")
+
+    def test_first_word_after_name_uses_scene_and_avoids_cinematic_retry(self):
+        r = self.reader
+        previous = "I assume you've information that I do not."
+        target = "All in good time. I'm intrigued to hear what these theories of yours might be."
+        r.matcher = subtitles.Matcher([(previous, "Wiesz więcej."), (target, "Cóż, w swoim czasie."),
+                                       ("All in good time. As I was saying...", "Jak mówiłem…")],
+                                      ids=["chapter:1331273008", "chapter:1331273009", "chapter:1000002001"])
+        frame = np.zeros((240, 900, 3), dtype=np.uint8)
+        frame[100:120, 110:280:3] = (85, 180, 210)
+        frame[100:120, 293:322:3] = 235
+        engine = Mock(return_value=([([[108,94],[324,94],[324,125],[108,125]], "Edgar | Baron: All")], None))
+        self.assertEqual(r.read(engine, frame, 0, 0, (0, 900)), [])
+        engine.assert_called_once()
+        self.assertTrue(r.pending_speech)
+        r.matcher.cursor = r.matcher.pos[key(previous)]
+        row, box, _ = r.read(engine, frame, 0, 0, (0, 900))[0]
+        self.assertFalse(r.pending_speech)
+        self.assertEqual(row.source, key(target))
+        self.assertLess(row.fraction, .1)
+        self.assertEqual(row.center, 110)
+        self.assertTrue(280 < box[0] < 293)
+
+    def test_noisy_speech_prefix_must_be_unique(self):
+        line = "A remarkably unusual collection of silver."
+        matcher = subtitles.Matcher([(line, "Niezwykła kolekcja srebra.")])
+        for prefix in ("A remmarkably unusual", "A remarkab1y unusual", "A remarkbly unusual"):
+            with self.subTest(prefix=prefix):
+                hit = matcher.find(prefix, early=True, spoken=True)
+                self.assertEqual(hit[2:], (key(line), True))
+                self.assertIsNone(matcher.find(prefix, early=True))
+        matcher = subtitles.Matcher([(line, "Srebro."), ("A remarkably unusual coat.", "Płaszcz.")])
+        self.assertIsNone(matcher.find("A remarkab1y unusual", early=True, spoken=True))
+
+    def test_single_word_continuation_completes_speech_after_wrapping(self):
+        r = self.reader
+        line = "Tell me what these theories of yours might be."
+        r.matcher = subtitles.Matcher([(line, "Opowiedz mi o swoich teoriach.")])
+        frame = np.zeros((240, 900, 3), dtype=np.uint8)
+        rows = [("Edgar | Baron: Tell me what these theories of yours", (80, 90, 820, 120)),
+                ("mightbe", (300, 122, 401, 152))]
+        frame[96:114, 80:288:3] = (85, 180, 210)
+        frame[96:114, 300:820:3] = 235
+        row, box, _ = r.match_rows(rows, frame.shape, frame, 0, 0, (0, 900))[0]
+        self.assertEqual(row.fraction, 1)
+        self.assertEqual(box[7], 152)
 
     def test_gold_right_of_the_speech_is_not_taken_for_the_name(self):
         image = self.screen("maid_fra.png")

@@ -7,6 +7,7 @@ import time
 from bisect import bisect_left
 from itertools import combinations
 from contextlib import ExitStack
+from typing import NamedTuple
 
 from app import bubble_style
 from common.dialogue import SPEAKER, clean, key
@@ -31,6 +32,7 @@ OCR_THREADS = 1
 STILL = 4
 MAX_JOIN = 4
 PARTIAL_MIN = 5
+FUZZY_PREFIX = 12
 LOOKAHEAD = 4
 FUZZY_PREFIX = 12
 TRUNCATED = (12, 16, 24, 32, 40)
@@ -55,6 +57,15 @@ MENU_ACTIONS = {"reply", "answer", "retry", "try again", "try once more", "list"
 MENU_KEYS = {key(label) for label in UI_LABELS | MENU_ACTIONS}
 HUD_ACTIONS = {"enter", "exit", "jump", "dash", "walk", "grab", "inspect", "summon mount"}
 
+
+
+class Speech(NamedTuple):
+    text: str
+    source: str
+    fraction: float
+    center: int
+    height: int
+    ink_height: int
 
 
 class Matcher:
@@ -96,6 +107,7 @@ class Matcher:
         self.long = [k for k in self.exact if len(k) >= 8]
         self.truncated = {}
         self.prefixes = sorted(self.exact)
+        self.starts = [k[:FUZZY_PREFIX] for k in self.prefixes]
         self.translated = sum(not v.startswith(MISSING) for v in self.exact.values())
         self.cursor = -1
         self.following, self.scene = self.script(cleaned, ids)
@@ -166,44 +178,37 @@ class Matcher:
                     found.append((k, picked))
         return found
 
-    def following_line(self, k):
-        """The scene's next line, when it continues past what is typed so far."""
-        if self.cursor < 0 or self.pos.get(k) == self.cursor or self.cursor + 1 >= len(self.order):
-            return None
-        nxt = self.order[self.cursor + 1]
-        return nxt if len(nxt) > len(k) and nxt.startswith(k) else None
-
-    def fuzzy_prefix(self, k):
-        """The line being typed, when OCR misread a letter of its beginning."""
-        if len(k) < FUZZY_PREFIX or not any(c.isalpha() for c in k):
-            return None
+    def noisy_prefix(self, k):
+        """One OCR error is allowed only if exactly one line still fits."""
         from rapidfuzz import fuzz, process
-        if self.cursor >= 0:
-            window = self.order[self.cursor + 1:self.cursor + 1 + 2 * LOOKAHEAD]
-            scored = sorted(((fuzz.ratio(k, c[:len(k)]), c) for c in window if len(c) > len(k)), reverse=True)
-            if scored and scored[0][0] >= 85 and (len(scored) == 1 or scored[1][0] < scored[0][0] - 3
-                                                    or self.exact[scored[1][1]] == self.exact[scored[0][1]]):
-                return scored[0][1]
-        size = max(n for n in TRUNCATED if n <= len(k))
-        if size not in self.truncated:
-            keys = [c for c in self.long if len(c) > size]
-            self.truncated[size] = (keys, [c[:size] for c in keys])
-        keys, heads = self.truncated[size]
-        hits = process.extract(k[:size], heads, scorer=fuzz.ratio, limit=3, score_cutoff=88)
-        if not hits:
-            return None
-        best = keys[hits[0][2]]
-        if any(hit[1] >= hits[0][1] - 4 and self.exact[keys[hit[2]]] != self.exact[best] for hit in hits[1:]):
-            return None
-        return best
+        from rapidfuzz.distance import Levenshtein
+        # An insertion or deletion also shifts the last letter out of the slice.
+        n = len(k)
+        match = None
+        cutoff = int(100 - 100 / FUZZY_PREFIX)
+        for _, _, i in process.extract_iter(k[:FUZZY_PREFIX], self.starts, scorer=fuzz.ratio,
+                                            score_cutoff=cutoff):
+            cand = self.prefixes[i]
+            if len(cand) <= n or not any(
+                    Levenshtein.distance(k, cand[:end], score_cutoff=1) <= 1
+                    for end in (n, n-1, n+1)):
+                continue
+            if match is not None:
+                return None
+            match = cand
+        return match
 
-    def find(self, text, early=False):
+    def find(self, text, early=False, spoken=False):
         k = key(text)
         if k in self.exact:
             longer = self.following_line(k) if early else None
             if longer:
                 return self.named(self.exact[longer]), 100, longer, True
             return self.named(self.exact[k]), 101, k, False
+        if spoken and self.cursor >= 0 and len(k) >= 3:
+            nxt = self.following.get(self.order[self.cursor])
+            if nxt and nxt.startswith(k):
+                return self.named(self.exact[nxt]), 100, nxt, True
         options = self.unnamed(text)
         for option, picked in options:
             if option in self.exact:
@@ -224,8 +229,8 @@ class Matcher:
                             self.learn(text, picked)
                         cand = self.prefixes[pos]
                         return self.named(self.exact[cand]), 100, cand, True
-        if early and self.long:
-            cand = self.fuzzy_prefix(k)
+        if spoken and len(k) >= FUZZY_PREFIX:
+            cand = self.noisy_prefix(k)
             if cand:
                 return self.named(self.exact[cand]), 99, cand, True
         if len(k) >= 8 and self.long:
@@ -241,11 +246,12 @@ class Matcher:
             if name and name != self.names[SIBLING]:
                 self.names[PLAYER] = name
 
-    def translate(self, lines, span=None, details=False):
+    def translate(self, lines, span=None, details=False, spoken=False):
         found = []
         for i in range(len(lines)):
             for n in range(1, min(MAX_JOIN, len(lines) - i) + 1):
-                hit = self.find(" ".join(t for t, _ in lines[i:i + n]), early=details)
+                hit = self.find(" ".join(t for t, _ in lines[i:i + n]), early=details,
+                                spoken=spoken and i == 0)
                 if hit:
                     found.append((hit[1], n, i, hit[0], hit[2], hit[3]))
         out, used = [], set()
@@ -402,6 +408,8 @@ class Reader(threading.Thread):
         self.choice_seen = {}
         self.next_choice_scan = 0.0
         self.next_caption_scan = 0.0
+        self.pending_speech = False
+        self.pending_since = None
         self.option_jobs = queue.Queue(maxsize=1)
         self.last = self.guess = self.guessed = None
         self.blocked = set()
@@ -687,10 +695,11 @@ class Reader(threading.Thread):
                                 self.watch(small, area_of[1])
                                 self.stopped.wait(CAPTURE_INTERVAL)
                                 continue
-                    elif (not self.showing and since < (CAPTURE_INTERVAL if self.guess else IDLE_INTERVAL)
-                          and not self.retry_ocr.is_set()):
-                        self.stopped.wait((CAPTURE_INTERVAL if self.guess else IDLE_INTERVAL) - since)
-                        continue
+                    elif not self.showing and not self.retry_ocr.is_set():
+                        interval = CAPTURE_INTERVAL if self.guess or self.pending_speech else IDLE_INTERVAL
+                        if since < interval:
+                            self.stopped.wait(interval - since)
+                            continue
                     last_grab = time.monotonic()
                     try:
                         result = self.grab(sct, rect)
@@ -728,7 +737,7 @@ class Reader(threading.Thread):
                         except queue.Empty:
                             pass
                         self.option_jobs.put((self.generation, image, offset))
-                    interval = .18 if self.showing else RECHECK_INTERVAL
+                    interval = .18 if self.showing or self.pending_speech else RECHECK_INTERVAL
                     changed = self.changed(last_roi, roi) and (self.showing or self.choices or self.has_text(roi))
                     if changed or self.retry_ocr.is_set() or now - last_read >= interval:
                         self.retry_ocr.clear()
@@ -749,7 +758,8 @@ class Reader(threading.Thread):
         import cv2
         from app import ocr_device
         cv2.setNumThreads(1)
-        return ocr_device.Engine(intra_op_num_threads=OCR_THREADS, inter_op_num_threads=1,
+        # Otherwise RapidOCR pads every short row to the longest one.
+        return ocr_device.Engine(intra_op_num_threads=OCR_THREADS, inter_op_num_threads=1, rec_batch_num=1,
                                  det_limit_side_len=DET_SIDE, det_limit_type="max")
 
     @staticmethod
@@ -779,7 +789,7 @@ class Reader(threading.Thread):
         pixels = np.ascontiguousarray(pixels[:, :, :3])
         result, self.elapse = engine(pixels, use_cls=False)
         panel = self.match_rows(self.lines(result, ox, oy, keep_speaker=True), pixels.shape, image, ox, oy, span)
-        if panel or self.menu_visible:
+        if panel or self.menu_visible or self.pending_speech:
             return panel
         # A small central crop gives short cinematic captions more pixels per
         # letter than the full-width detector. Bound extra work during gameplay.
@@ -880,6 +890,12 @@ class Reader(threading.Thread):
         return None
 
     @staticmethod
+    def speech_edge(colon, first, height):
+        """Split the visible gap consistently, even when OCR adds a taller halo."""
+        margin = max(3, min(height // 4, round((int(first) - int(colon)) * .4)))
+        return max(int(colon) + 2, int(first) - margin)
+
+    @staticmethod
     def speech_start(image, first, edge, ox, oy):
         """Locate the gap after the gold colon in original screen pixels."""
         import numpy as np
@@ -902,8 +918,27 @@ class Reader(threading.Thread):
         for end in [c for i, c in enumerate(gold) if i + 1 == len(gold) or gold[i + 1] - c > h]:
             after = white[white > end]
             if len(after) >= 2 and after[0] - end <= h:
-                return ox + start + max(int(end)+2, int(after[0])-max(3, h//5))
+                return ox + start + Reader.speech_edge(end, after[0], h)
         return edge
+
+    @staticmethod
+    def speech(row, image, edge, top, bottom, ox, oy):
+        """Use the gold label's vertical centre, falling back to the first OCR row."""
+        import numpy as np
+        h = bottom - top
+        center = (top + bottom) // 2
+        ink_height = 0
+        x = edge - ox
+        strip = image[max(0, top-oy):bottom-oy, max(0, x-8*h):x, :3]
+        if strip.size:
+            b, g, r = strip.astype(np.int16).transpose(2, 0, 1)
+            gold = (r > 145) & (g > 120) & (r-b > 42) & (g-b > 22)
+            counts = gold.sum(axis=1)
+            rows = np.flatnonzero(counts >= max(3, counts.max() * .18))
+            if len(rows) >= max(3, h*.3) and gold.mean() < .36:
+                center = max(top, oy) + (int(rows[0]) + int(rows[-1]) + 1) // 2
+                ink_height = int(rows[-1] - rows[0]) + 1
+        return Speech(*row, center, h, ink_height)
 
     @staticmethod
     def line_start(image, box, ox, oy):
@@ -934,6 +969,7 @@ class Reader(threading.Thread):
     def match_rows(self, rows, shape, image, ox, oy, span):
         # Filter before joining OCR lines so adjacent keys cannot form a dialogue prefix.
         lines = []
+        self.pending_speech = False
         height, width = shape[:2]
         # Inspect the entire crop before discarding controls near its edges.
         labels = {key(text) for text, _ in rows}
@@ -954,6 +990,7 @@ class Reader(threading.Thread):
                              and len(key(text)) >= 3 and any(c.isalpha() for c in text)),
                             default=0)
         speaker_edge = None
+        speaker_y = None
         for text, box in rows:
             if (box[0]-ox >= width*.55 and key(text) in choices):
                 continue
@@ -962,10 +999,12 @@ class Reader(threading.Thread):
             if self.gold_label(image, box, ox, oy, width, height):
                 edge = ox + round((box[2]-ox)*image.shape[1]/width) + 2
                 speaker_edge = max(edge, speaker_edge or edge)
+                speaker_y = (box[1]+box[3])/2
                 continue
             text, edge = self.split_speaker(text, box, image, ox, oy, width, height)
             if edge is not None:
                 speaker_edge = max(edge, speaker_edge or edge)
+                speaker_y = (box[1]+box[3])/2
                 if not text:
                     continue
                 box = (ox + (edge-ox)*width/image.shape[1], *box[1:])
@@ -996,14 +1035,22 @@ class Reader(threading.Thread):
             # A final period is often lost on small centred captions. Only
             # allow a complete index hit here, never a one-word prediction.
             caption = .76 <= cy <= .94 and .38 <= cx <= .62 and token in self.matcher.exact
-            if (not caption and len(words) <= 4 and text.strip()[-1].isalnum()
-                    and (len(words) == 1 or all(w[0].isupper() for w in words))):
-                continue
             # Restore absolute screen coordinates after OCR downsampling.
             scaled = (ox + round((box[0]-ox)*image.shape[1]/width),
                       oy + round((box[1]-oy)*image.shape[0]/height),
                       ox + round((box[2]-ox)*image.shape[1]/width),
                       oy + round((box[3]-oy)*image.shape[0]/height))
+            if (not caption and len(words) <= 4 and text.strip()[-1].isalnum()
+                    and (len(words) == 1 or all(w[0].isupper() for w in words))):
+                # A word beside a speaker is often the first visible part of
+                # a sentence. Keep rejecting isolated HUD names and buttons.
+                beside = (speaker_y is not None and box[1] <= speaker_y <= box[3]
+                          and abs(scaled[0]-speaker_edge) <= 2*(scaled[3]-scaled[1]))
+                wrapped = (speaker_edge is not None and lines
+                           and abs(scaled[0]-speaker_edge) <= scaled[3]-scaled[1]
+                           and 0 < scaled[1]-lines[-1][1][1] <= 2*(scaled[3]-scaled[1]))
+                if not beside and not wrapped and (lines or not self.name_boundary(image, scaled, ox, oy)):
+                    continue
             lines.append((text, scaled))
         if DEBUG:
             print(f"OCR {image.shape[1]}x{image.shape[0]}: {[t for t, _ in lines]}", flush=True)
@@ -1018,6 +1065,7 @@ class Reader(threading.Thread):
                 return []
         if speaker_edge is None and lines:
             speaker_edge = self.name_boundary(image, lines[0][1], ox, oy)
+        speech_image, speech_ox = image, ox
         if speaker_edge is not None and speaker_edge < ox + image.shape[1] - 72:
             if lines:
                 speaker_edge = self.speech_start(image, lines[0][1], speaker_edge, ox, oy)
@@ -1028,7 +1076,7 @@ class Reader(threading.Thread):
             # E.g. OCR split "Ashley | Assistant:" into "Ashley." and
             # "Assistant:". Neither fragment belongs to the speech index.
             lines = [(text, box) for text, box in lines if box[2] > speaker_edge]
-        hits = self.matcher.translate(lines, span, details=True)
+        hits = self.matcher.translate(lines, span, details=True, spoken=speaker_edge == ox)
         # Reject button matches after prediction/fuzzy matching too. A short
         # label may be an exact line in a different chapter or OCR may drop
         # a letter, so checking the raw string alone is not sufficient.
@@ -1042,12 +1090,23 @@ class Reader(threading.Thread):
         panel = self.panel(hits, image, ox, oy)
         if panel and speaker_edge == ox:
             row, box, size = panel[0]
+            first = lines[0][1]
+            row = self.speech(row, speech_image, ox, first[1], first[3], speech_ox, oy)
             panel = [(row, (*box[:4], ox, *box[5:]), size)]
         elif panel:
             row, box, size = panel[0]
             panel = [(row, (*box[:4], self.line_start(image, box, ox, oy), *box[5:]), size)]
         if choice_bottom and not panel:
             self.menu_visible = True
+        # Don't run a second, cinematic OCR pass while a speaker is typing.
+        # A static unrecognised label should not keep the fast scan running.
+        if speaker_edge == ox and not panel and not self.menu_visible:
+            now = time.monotonic()
+            if self.pending_since is None:
+                self.pending_since = now
+            self.pending_speech = now - self.pending_since < 1.0
+        else:
+            self.pending_since = None
         return panel
 
     def scan_choices(self, engine, image, ox, oy, now):
@@ -1251,7 +1310,7 @@ class Reader(threading.Thread):
             if last:
                 after = white[(white > c) & (white <= c + 1.2 * height)]
                 if c - run_start >= height and len(after):
-                    return int(max(c + 2, after[0] - max(3, height // 5)))
+                    return Reader.speech_edge(c, after[0], height)
                 run_start = None
         return None
 
@@ -1265,16 +1324,19 @@ class Reader(threading.Thread):
         ox, oy = offset
         x1, y1, x2, y2, left, top, right, bottom = box
         line_h = max(8, min(bottom - top, round(size / .68) + 2))
+        if self.last and isinstance(self.last[0], Speech):
+            line_h = self.last[0].height
         h, w = image.shape[:2]
         t, b = max(0, int(top - oy)), min(h, int(top - oy + line_h))
         c0 = min(w, int(x2 - ox))
         if b - t < 8 or c0 <= 0:
             return
         start = self.name_end(image[t:b, :c0], line_h)
+        named = start is not None
         if start is None:
             start = max(0, int(min(left, x1) - ox))
         else:
-            x1 = ox + start - 2
+            x1 = ox + start
         band = image[t:b, start:c0, :3]
         bright = band.min(axis=2) >= TEXT_LEVEL
         if int(bright.sum()) < 12:
@@ -1289,7 +1351,12 @@ class Reader(threading.Thread):
         if r - l > expected * 1.3 + 2 * line_h and expected < x2 - ox - l:
             return
         typed = 1 if r - l >= expected else max(.01, (r - l) / max(1.0, expected))
-        found = [((text, nxt, typed), (x1, y1, x2, y2, l + ox, t + oy, r + ox, b + oy), size)]
+        row = (text, nxt, typed)
+        if named:
+            # The previous speaker's width cannot confirm a complete line.
+            l = start
+            row = self.speech((text, nxt, min(typed, .99)), image, start + ox, t + oy, b + oy, ox, oy)
+        found = [(row, (x1, y1, x2, y2, l + ox, t + oy, r + ox, b + oy), size)]
         with self.lock:
             if self.showing or self.guess is None:
                 return
@@ -1491,19 +1558,24 @@ class Bubbles:
 
     def apply_colors(self, colors):
         self.colors = bubble_style.palette(colors)
-        for (win, canvas), ((text, _, _), box, line_h) in zip(self.pool, self.shown):
-            self.draw(win, canvas, text, box, line_h)
+        for (win, canvas), (row, box, line_h) in zip(self.pool, self.shown):
+            self.draw(win, canvas, row[0], box, line_h, getattr(row, "center", None))
 
-    def enlarge(self, win, canvas, box):
+    def enlarge(self, win, canvas, box, center):
         """Cover more of the English line without re-wrapping the Polish text."""
         x1, y1, x2, y2, left, top, right, bottom = box
         x, y, w, h = self.last_bounds
         nx, ny = min(x, max(x1, left - 2)), min(y, max(y1, top - 2))
+        if center is not None:
+            # A later OCR box can include part of the name or a larger halo.
+            # Keep the original label and grow only rightwards and downwards.
+            nx, ny = x, y
         grown = (nx, ny, min(max(x + w, right + 2), x2) - nx, min(max(y + h, bottom + 2), y2) - ny)
         if grown != self.last_bounds:
             self.last_bounds = grown
-            px, py, ty = canvas.placing
-            canvas.coords(canvas.label, px, py + max(0, (grown[3] - ty - py) // 2))
+            if center is None:
+                px, py, ty = canvas.placing
+                canvas.coords(canvas.label, px, py + max(0, (grown[3] - ty - py) // 2))
             canvas.configure(width=grown[2], height=grown[3])
             bubble_style.paint(canvas, grown[2], grown[3], self.colors)
             win.geometry(f"{grown[2]}x{grown[3]}+{nx}+{ny}")
@@ -1511,11 +1583,11 @@ class Bubbles:
             win.deiconify()
             win.lift()
 
-    def draw(self, win, canvas, text, box, line_h):
+    def draw(self, win, canvas, text, box, line_h, center=None):
         x1, y1, x2, y2, left, top, right, bottom = box
         if (getattr(self, "anchor", None) and self.last_bounds
                 and getattr(canvas, "frozen", None) == (text, self.colors)):
-            return self.enlarge(win, canvas, box)
+            return self.enlarge(win, canvas, box, center)
         area_x, area_y = x1, y1
         if getattr(self, "anchor", None):
             x1, y1 = self.anchor
@@ -1524,7 +1596,7 @@ class Bubbles:
             x1 = max(x1, left - 2)
         limit_w, limit_h = x2-x1, y2-y1
         px, py = max(7, round(line_h*.45)), max(4, round(line_h*.25))
-        layout = (box, text, line_h, self.colors, getattr(self, "anchor", None))
+        layout = (box, text, line_h, self.colors, getattr(self, "anchor", None), center)
         if getattr(canvas, "panel_layout", None) != layout:
             canvas.panel_layout = layout
             canvas.delete("all")
@@ -1544,6 +1616,12 @@ class Bubbles:
             h = min(limit_h, max(ty + py, bottom-top + 4, 26))
             x = max(x1, min(x2-w, (left+right-w)//2, left-2))
             y = max(y1, min(y2-h, (top+bottom-h)//2))
+            if center is not None:
+                # Align the first Polish line, independently of how many
+                # rows of English the background has to cover.
+                first_h = min(ty - py, round(size * 1.4))
+                y = max(y1, min(y2-h, top-2, center-py-first_h//2))
+                h = min(limit_h, max(h, bottom-y+2))
             # A correction of the recognized text may require more space,
             # but must never recenter the window or the first word.
             if getattr(self, "anchor", None):
@@ -1555,7 +1633,10 @@ class Bubbles:
             canvas.frozen = (text, self.colors)
             canvas.label, canvas.placing = label, (px, py, ty)
             canvas.configure(width=w, height=h)
-            canvas.coords(label, px, py + max(0, (h - ty - py) // 2))
+            label_y = py + max(0, (h - ty - py) // 2)
+            if center is not None:
+                label_y = max(2, min(center-y-first_h//2, h-(ty-py)-2))
+            canvas.coords(label, px, label_y)
             bubble_style.paint(canvas, w, h, self.colors)
             win.geometry(f"{w}x{h}+{x}+{y}")
         if not self.hidden and not win.winfo_ismapped():
@@ -1581,7 +1662,14 @@ class Bubbles:
             return box
         x1, y1, x2, y2, left, top, right, bottom = box
         rows = max(1, round((bottom - top) / max(1, line_h * 1.4)))
-        letter = getattr(self, "letter", None) or LETTER_EM * (bottom - top) / rows
+        learned = getattr(self, "letter", None)
+        if isinstance(row, Speech):
+            # A short first read (especially a scene prediction) often has
+            # a much tighter detector box than a complete line.
+            estimate = max(line_h * .60, min(row.height * .45, row.ink_height * .63))
+            letter = max(estimate, min(learned or row.height * LETTER_EM, estimate * 1.25))
+        else:
+            letter = learned or LETTER_EM * (bottom - top) / rows
         full = round(self.chars(row[1]) * letter) + 6
         if row[2] >= .4:
             full = max(full, round((right - left) / row[2]))
@@ -1592,7 +1680,15 @@ class Bubbles:
         else:
             width = min(x2 - x1, max(abs(x1 + x2 - 2*left), full))
             start_x = min(left, (x1 + x2 - width) // 2)
-        if left - x1 <= 3*line_h and full > (x2-left) * 1.15 and rows == 1:
+        if isinstance(row, Speech):
+            # The game wraps at word boundaries, before reaching the edge.
+            available = x2 - left
+            if available > 0 and full >= available * .93:
+                width = available
+                pitch = max(round(line_h * 1.6), round(letter * 2.7), row.height)
+                extra = min(3, int(full / (.93 * available)))
+                bottom = min(y2, max(bottom, top + row.height + extra * pitch))
+        elif left - x1 <= 3*line_h and full > (x2-left) * 1.15 and rows == 1:
             bottom = min(y2, bottom + max(line_h, bottom-top))
         return (x1, y1, x2, y2, start_x, top, start_x + width, bottom)
 
@@ -1603,8 +1699,8 @@ class Bubbles:
         """Remember how wide one letter of English is in this game window."""
         if len(box) != 8 or row[2] < 1 or len(row[1]) < 8:
             return
-        rows = max(1, round((box[7] - box[5]) / max(1, line_h * 1.4)))
-        if rows > 1:
+        height = row.height if isinstance(row, Speech) else line_h * 1.4
+        if box[7] - box[5] > height * 1.5:
             return
         seen = (box[6] - box[4] - 6) / self.chars(row[1])
         old = getattr(self, "letter", None)
@@ -1656,7 +1752,7 @@ class Bubbles:
                         self.shown = [(row, box, size)]
                         self.anchor = self.last_bounds[:2]
                         win, canvas = self.pool[0]
-                        self.draw(win, canvas, row[0], box, size)
+                        self.draw(win, canvas, row[0], box, size, getattr(row, "center", None))
                 return
         elif found and found[0][0][2] < 1 and len(found[0][1]) == 8:
             row, box, line_h = found[0]
@@ -1691,8 +1787,8 @@ class Bubbles:
         self.shown = found
         while len(self.pool) < len(found):
             self.pool.append(self.make())
-        for (win, canvas), ((text, _, _), box, line_h) in zip(self.pool, found):
-            self.draw(win, canvas, text, box, line_h)
+        for (win, canvas), (row, box, line_h) in zip(self.pool, found):
+            self.draw(win, canvas, row[0], box, line_h, getattr(row, "center", None))
         for win, _ in self.pool[len(found):]:
             win.withdraw()
 
