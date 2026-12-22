@@ -282,6 +282,20 @@ class CaptureTest(unittest.TestCase):
         rgb = np.array(Image.open(Path(__file__).parent / "screens" / name).convert("RGB"))
         return np.ascontiguousarray(rgb[..., ::-1])
 
+    def test_answer_options_alone_on_screen_are_read(self):
+        r = self.reader
+        r.matcher = Mock(choices={"ofcourseyouare": "Oczywiście, że tak."})
+        r.choices, r.showing, r.next_choice_scan = (), False, 0.0
+        frame = np.zeros((900, 1700, 3), dtype=np.uint8)
+        self.assertFalse(r.want_options(frame, 1.0))
+        options = self.screen("options_alone.png")
+        frame[200:200 + options.shape[0], 300:300 + options.shape[1]] = options
+        self.assertTrue(r.want_options(frame, 2.0))
+        self.assertFalse(r.want_options(frame, 2.1), "the option scan keeps its own slower pace")
+        dialogue = np.zeros((900, 1700, 3), dtype=np.uint8)
+        dialogue[700:720, 300:900:3] = 240
+        self.assertTrue(r.want_options(dialogue, 5.0))
+
     def test_speech_starts_after_the_gold_name_on_real_screens(self):
         for name, first_white, row in (("maid_fra.png", 333, (10, 34)), ("maid_his_eyes.png", 371, (10, 36))):
             image = self.screen(name)

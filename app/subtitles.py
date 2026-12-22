@@ -1227,6 +1227,14 @@ class Reader(threading.Thread):
             return []
         return self.read(engine, image[top:, :right], ox, oy+top, (ox, ox+right))
 
+    @staticmethod
+    def option_letters(image):
+        """Answer options can stand alone, above an empty dialogue strip."""
+        h, w = image.shape[:2]
+        bottom = round(h * (.65-CHOICE_TOP)/(1-CHOICE_TOP))
+        area = image[:bottom:4, :round(w * .88 / .94):4, :3]
+        return area.size > 0 and int((area.min(axis=2) >= TEXT_LEVEL).sum()) >= 12
+
     def dialogue_letters(self, image):
         h, w = image.shape[:2]
         top = round(h * (.65-CHOICE_TOP)/(1-CHOICE_TOP))
@@ -1301,7 +1309,7 @@ class Reader(threading.Thread):
     def want_options(self, image, now):
         if not getattr(self.matcher, "choices", None) or now < self.next_choice_scan:
             return False
-        if not (self.choices or self.showing or self.dialogue_letters(image)):
+        if not (self.choices or self.showing or self.dialogue_letters(image) or self.option_letters(image)):
             return False
         self.next_choice_scan = now + (.32 if self.choices else .52)
         return True
