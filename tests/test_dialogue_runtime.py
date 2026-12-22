@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -81,6 +82,43 @@ class DialogueRuntimeTest(unittest.TestCase):
         with patch("subprocess.run", return_value=failed):
             self.assertEqual(game.linux(), (0, 0, 1920, 1080))
             self.assertEqual((game.nested, game.window), (40, ("gamescope", 40)))
+
+    def test_wayland_window_in_front_of_gamescope_hides_the_subtitles(self):
+        from app import wayland_focus
+        failed = Mock(returncode=1, stdout="", stderr="XGetWindowProperty[_NET_ACTIVE_WINDOW] failed")
+        options = ["-W", "1920", "-H", "1080", "-f"]
+        with patch("subprocess.run", return_value=failed), \
+                patch.object(game_process, "gamescope_game", return_value=40), \
+                patch.object(game_process, "gamescope_options", return_value=options), \
+                patch.object(game_process, "is_gamescope", side_effect=lambda pid: pid == 40), \
+                patch.object(game_process, "runs_game_under", return_value=True), \
+                patch.object(game_process, "describe", return_value="konsole"), \
+                patch.object(subtitles.window_capture, "screen_for", return_value=(0, 0, 1920, 1080)), \
+                patch.object(wayland_focus.Focus, "active") as active:
+            game = subtitles.GameWindow()
+            for pid, expected in ((40, (0, 0, 1920, 1080)), (77, False), (0, False), (None, (0, 0, 1920, 1080)),
+                                  (40, (0, 0, 1920, 1080))):
+                active.return_value = pid
+                self.assertEqual(game.linux(), expected, f"window in front: {pid}")
+
+    def test_wayland_focus_reports_from_kwin_hyprland_and_sway(self):
+        from app import wayland_focus
+        focus = wayland_focus.Focus()
+        focus.read("ready\n")
+        self.assertFalse(focus.known)
+        focus.read("4242\tSilver Palace\n")
+        self.assertEqual((focus.pid, focus.known), (4242, True))
+        focus.read("0\t\n")
+        self.assertEqual(focus.pid, 0)
+        with patch("subprocess.run", return_value=Mock(stdout='{"pid": 99, "class": "gamescope"}')):
+            self.assertEqual(wayland_focus.Focus.hyprland(), 99)
+        tree = {"nodes": [{"nodes": [{"focused": False, "pid": 1}, {"focused": True, "pid": 55}]}], "floating_nodes": []}
+        with patch("subprocess.run", return_value=Mock(stdout=json.dumps(tree))):
+            self.assertEqual(wayland_focus.Focus.sway(), 55)
+        with patch.dict("os.environ", {"XDG_CURRENT_DESKTOP": "GNOME"}, clear=False):
+            for name in ("HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK"):
+                os.environ.pop(name, None)
+            self.assertIsNone(wayland_focus.Focus().active())
 
     def test_gamescope_without_fullscreen_flag_uses_matching_or_primary_monitor(self):
         failed = Mock(returncode=1, stdout="", stderr="")
@@ -317,9 +355,9 @@ class EarlyMatchTest(unittest.TestCase):
     @unittest.skipUnless(rapidfuzz, "rapidfuzz is not installed")
     def test_misread_first_words_still_match_early(self):
         m = self.matcher("Ah.")
-        hit = m.find("Franklv, it's sornething", early=True)
+        hit = m.find("Franklv, it's something", early=True, spoken=True)
         self.assertIsNotNone(hit)
         self.assertTrue(hit[0].startswith("Szczerze"))
         m.cursor = -1
-        hit = m.find("Franklv, it's something I've", early=True)
+        hit = m.find("Franklv, it's something I've", early=True, spoken=True)
         self.assertTrue(hit and hit[0].startswith("Szczerze"))

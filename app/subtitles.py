@@ -32,7 +32,6 @@ OCR_THREADS = 1
 STILL = 4
 MAX_JOIN = 4
 PARTIAL_MIN = 5
-FUZZY_PREFIX = 12
 LOOKAHEAD = 4
 FUZZY_PREFIX = 12
 TRUNCATED = (12, 16, 24, 32, 40)
@@ -178,6 +177,13 @@ class Matcher:
                     found.append((k, picked))
         return found
 
+    def following_line(self, k):
+        """The scene's next line, when it continues past what is typed so far."""
+        if self.cursor < 0 or self.pos.get(k) == self.cursor or self.cursor + 1 >= len(self.order):
+            return None
+        nxt = self.order[self.cursor + 1]
+        return nxt if len(nxt) > len(k) and nxt.startswith(k) else None
+
     def noisy_prefix(self, k):
         """One OCR error is allowed only if exactly one line still fits."""
         from rapidfuzz import fuzz, process
@@ -283,6 +289,7 @@ class GameWindow:
         self.scope = None
         self.nested = None
         self.nested_checked = None
+        self.focus = None
 
     @staticmethod
     def is_game(title):
@@ -327,6 +334,8 @@ class GameWindow:
         lines = out.stdout.splitlines()
         if out.returncode != 0 or len(lines) < 2:
             rect = self.wayland_gamescope()
+            if rect and not self.gamescope_in_front():
+                return False
             if rect is False and not self.nested_checked[2]:
                 self.explain("xdotool nie widzi aktywnego okna, a nie znalazłem gry uruchomionej przez gamescope: "
                              + (out.stderr.strip() or out.stdout.strip() or f"kod {out.returncode}"))
@@ -350,6 +359,24 @@ class GameWindow:
         except (KeyError, ValueError):
             return None
         return (x, y, w, h) if w > 64 and h > 64 else False
+
+    def gamescope_in_front(self):
+        """X11 sees no window when a native Wayland one is in front. Ask the desktop which one."""
+        if self.focus is None:
+            from app import wayland_focus
+            self.focus = wayland_focus.Focus()
+        pid = self.focus.active()
+        if pid is None:
+            self.explain("Nie wiem, które okno Wayland jest na wierzchu (ten pulpit tego nie podaje), "
+                         "więc zakładam, że gamescope z grą.")
+            return True
+        if pid == self.nested or (pid and game_process.is_gamescope(pid)
+                                  and game_process.runs_game_under(pid, self.game_dir)):
+            self.explain(f"Na wierzchu jest gamescope z grą (PID {pid}).")
+            return True
+        self.explain(f"Na wierzchu jest inne okno Wayland (PID {pid}"
+                     + (f", {game_process.describe(pid)}" if pid else "") + "), więc chowam napisy.")
+        return False
 
     def explain(self, reason):
         if DEBUG and reason != getattr(self, "reason", None):
@@ -432,6 +459,8 @@ class Reader(threading.Thread):
 
     def stop(self):
         self.stopped.set()
+        if getattr(self.game, "focus", None) is not None:
+            self.game.focus.close()
 
     @staticmethod
     def lines(result, ox=0, oy=0, keep_speaker=False):
