@@ -150,7 +150,8 @@ class DialogueRuntimeTest(unittest.TestCase):
         frame = np.zeros((10, 10, 4), np.uint8)
         portal = Mock(window=("gamescope", 40), size=(1920, 1080))
         portal.grab.return_value = frame
-        with patch.object(subtitles.window_capture, "gamescope_node", return_value=None), \
+        with patch("sys.platform", "linux"), \
+                patch.object(subtitles.window_capture, "gamescope_node", return_value=None), \
                 patch.object(subtitles.window_capture, "Portal", return_value=portal) as made, \
                 patch.object(subtitles.window_capture, "Composite") as composite, \
                 patch.object(reader.game, "poll", return_value=(0, 0, 1920, 1080)):
