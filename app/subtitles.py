@@ -32,6 +32,8 @@ STILL = 4
 MAX_JOIN = 4
 PARTIAL_MIN = 5
 LOOKAHEAD = 4
+FUZZY_PREFIX = 12
+TRUNCATED = (12, 16, 24, 32, 40)
 WRAP_EM = 24
 LETTER_EM = .36
 RED = "#240e1e"
@@ -92,6 +94,7 @@ class Matcher:
                 if first and full:
                     self.first_words.setdefault(first, set()).add(full)
         self.long = [k for k in self.exact if len(k) >= 8]
+        self.truncated = {}
         self.prefixes = sorted(self.exact)
         self.translated = sum(not v.startswith(MISSING) for v in self.exact.values())
         self.cursor = -1
@@ -163,9 +166,43 @@ class Matcher:
                     found.append((k, picked))
         return found
 
+    def following_line(self, k):
+        """The scene's next line, when it continues past what is typed so far."""
+        if self.cursor < 0 or self.pos.get(k) == self.cursor or self.cursor + 1 >= len(self.order):
+            return None
+        nxt = self.order[self.cursor + 1]
+        return nxt if len(nxt) > len(k) and nxt.startswith(k) else None
+
+    def fuzzy_prefix(self, k):
+        """The line being typed, when OCR misread a letter of its beginning."""
+        if len(k) < FUZZY_PREFIX or not any(c.isalpha() for c in k):
+            return None
+        from rapidfuzz import fuzz, process
+        if self.cursor >= 0:
+            window = self.order[self.cursor + 1:self.cursor + 1 + 2 * LOOKAHEAD]
+            scored = sorted(((fuzz.ratio(k, c[:len(k)]), c) for c in window if len(c) > len(k)), reverse=True)
+            if scored and scored[0][0] >= 85 and (len(scored) == 1 or scored[1][0] < scored[0][0] - 3
+                                                    or self.exact[scored[1][1]] == self.exact[scored[0][1]]):
+                return scored[0][1]
+        size = max(n for n in TRUNCATED if n <= len(k))
+        if size not in self.truncated:
+            keys = [c for c in self.long if len(c) > size]
+            self.truncated[size] = (keys, [c[:size] for c in keys])
+        keys, heads = self.truncated[size]
+        hits = process.extract(k[:size], heads, scorer=fuzz.ratio, limit=3, score_cutoff=88)
+        if not hits:
+            return None
+        best = keys[hits[0][2]]
+        if any(hit[1] >= hits[0][1] - 4 and self.exact[keys[hit[2]]] != self.exact[best] for hit in hits[1:]):
+            return None
+        return best
+
     def find(self, text, early=False):
         k = key(text)
         if k in self.exact:
+            longer = self.following_line(k) if early else None
+            if longer:
+                return self.named(self.exact[longer]), 100, longer, True
             return self.named(self.exact[k]), 101, k, False
         options = self.unnamed(text)
         for option, picked in options:
@@ -187,6 +224,10 @@ class Matcher:
                             self.learn(text, picked)
                         cand = self.prefixes[pos]
                         return self.named(self.exact[cand]), 100, cand, True
+        if early and self.long:
+            cand = self.fuzzy_prefix(k)
+            if cand:
+                return self.named(self.exact[cand]), 99, cand, True
         if len(k) >= 8 and self.long:
             from rapidfuzz import fuzz, process
             hit = process.extractOne(k, self.long, scorer=fuzz.ratio, score_cutoff=88)

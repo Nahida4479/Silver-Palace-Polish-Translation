@@ -285,3 +285,41 @@ class TranslationGenderTest(unittest.TestCase):
                     for match in option.finditer(text):
                         for part in filter(None, match.groups()):
                             self.assertIsNone(english.search(part), (name, row["hash"], text))
+
+
+try:
+    import rapidfuzz
+except ImportError:
+    rapidfuzz = None
+
+
+class EarlyMatchTest(unittest.TestCase):
+    LINES = [("Master's face when I first saw his body.", "Twarz Mistrza..."),
+             ("Very well.", "Dobrze."),
+             ("Ah.", "Ach."),
+             ("Very well, name your price, no matter the amount.", "Dobrze, podaj cenę, bez względu na kwotę."),
+             ("Frankly, it's something I've tried to make myself forget.", "Szczerze mówiąc, to coś, czego starałam się zapomnieć."),
+             ("Fine. If you insist, then... I remember it, yes.", "Dobrze. Jeśli nalegasz...")]
+    IDS = [f"c_scenario_a:133127100{i}" for i in range(1, 7)]
+
+    def matcher(self, after):
+        from common.dialogue import key
+        m = subtitles.Matcher(self.LINES, ids=self.IDS)
+        m.cursor = m.pos[key(after)]
+        return m
+
+    def test_short_line_that_begins_the_next_line_waits_for_the_rest(self):
+        m = self.matcher("Ah.")
+        self.assertEqual(m.find("Very well", early=True)[0], "Dobrze, podaj cenę, bez względu na kwotę.")
+        m = self.matcher("Master's face when I first saw his body.")
+        self.assertEqual(m.find("Very well", early=True)[0], "Dobrze.")
+
+    @unittest.skipUnless(rapidfuzz, "rapidfuzz is not installed")
+    def test_misread_first_words_still_match_early(self):
+        m = self.matcher("Ah.")
+        hit = m.find("Franklv, it's sornething", early=True)
+        self.assertIsNotNone(hit)
+        self.assertTrue(hit[0].startswith("Szczerze"))
+        m.cursor = -1
+        hit = m.find("Franklv, it's something I've", early=True)
+        self.assertTrue(hit and hit[0].startswith("Szczerze"))
