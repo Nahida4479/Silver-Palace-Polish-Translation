@@ -51,18 +51,18 @@ def gpu_provider():
 
 def build(provider, **options):
     from rapidocr_onnxruntime import RapidOCR
-    if provider == "DmlExecutionProvider":
-        options.update(det_use_dml=True, rec_use_dml=True, cls_use_dml=True)
     engine = RapidOCR(**options)
     if provider is None:
         return engine
+    from onnxruntime import ExecutionMode, InferenceSession
     parts = (engine.text_det.infer, engine.text_rec.session, engine.text_cls.infer)
-    if provider != "DmlExecutionProvider":
-        from onnxruntime import InferenceSession
-        for part in parts:
-            old = part.session
-            part.session = InferenceSession(old._model_path, sess_options=old.get_session_options(),
-                                            providers=[provider, "CPUExecutionProvider"])
+    for part in parts:
+        old = part.session
+        settings = old.get_session_options()
+        settings.enable_mem_pattern = False
+        settings.execution_mode = ExecutionMode.ORT_SEQUENTIAL
+        part.session = InferenceSession(old._model_path, sess_options=settings,
+                                        providers=[provider, "CPUExecutionProvider"])
     if any(part.session.get_providers()[0] != provider for part in parts):
         raise RuntimeError(f"{provider} nie przyjął modelu OCR")
     return engine
