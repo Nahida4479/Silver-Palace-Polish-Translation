@@ -252,6 +252,7 @@ class CaptureTest(unittest.TestCase):
         r.try_guess(frame, (0, 0))
         shown = r.on_text.call_args.args[0]
         self.assertEqual(shown[0][0][:2], ("Druga kwestia.", key("Second line here.")))
+        self.assertLess(shown[0][0][2], 1, "the bubble reserves the whole expected line, not the letters typed so far")
         self.assertTrue(r.showing)
         self.assertIsNone(r.guess)
         r.judge_guess(key("Second line here."))

@@ -63,8 +63,9 @@ def frame(w, h, colors):
 
 def paint(canvas, width, height, colors):
     from PIL import ImageTk
+    canvas.delete("ornament")
     canvas.ornament = ImageTk.PhotoImage(frame(width, height, colors), master=canvas)
-    item = canvas.create_image(0, 0, image=canvas.ornament, anchor="nw")
+    item = canvas.create_image(0, 0, image=canvas.ornament, anchor="nw", tags="ornament")
     canvas.tag_lower(item)
 
 

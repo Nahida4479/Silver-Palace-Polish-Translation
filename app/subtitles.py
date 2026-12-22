@@ -1183,7 +1183,8 @@ class Reader(threading.Thread):
         expected = len(nxt) * ratio
         if r - l > expected * 1.3 + 2 * line_h and expected < x2 - ox - l:
             return
-        found = [((text, nxt, 1), (x1, y1, x2, y2, l + ox, t + oy, r + ox, b + oy), size)]
+        typed = 1 if r - l >= expected else max(.01, (r - l) / max(1.0, expected))
+        found = [((text, nxt, typed), (x1, y1, x2, y2, l + ox, t + oy, r + ox, b + oy), size)]
         with self.lock:
             if self.showing or self.guess is None:
                 return
@@ -1388,8 +1389,25 @@ class Bubbles:
         for (win, canvas), ((text, _, _), box, line_h) in zip(self.pool, self.shown):
             self.draw(win, canvas, text, box, line_h)
 
+    def enlarge(self, win, canvas, box):
+        """Cover more of the English line without moving or re-wrapping the Polish text."""
+        x1, y1, x2, y2, left, top, right, bottom = box
+        x, y, w, h = self.last_bounds
+        grown = (x, y, min(max(w, right - x + 4), x2 - x), min(max(h, bottom - y + 4), y2 - y))
+        if grown != self.last_bounds:
+            self.last_bounds = grown
+            canvas.configure(width=grown[2], height=grown[3])
+            bubble_style.paint(canvas, grown[2], grown[3], self.colors)
+            win.geometry(f"{grown[2]}x{grown[3]}+{x}+{y}")
+        if not self.hidden and not win.winfo_ismapped():
+            win.deiconify()
+            win.lift()
+
     def draw(self, win, canvas, text, box, line_h):
         x1, y1, x2, y2, left, top, right, bottom = box
+        if (getattr(self, "anchor", None) and self.last_bounds
+                and getattr(canvas, "frozen", None) == (text, self.colors)):
+            return self.enlarge(win, canvas, box)
         area_x, area_y = x1, y1
         if getattr(self, "anchor", None):
             x1, y1 = self.anchor
@@ -1426,6 +1444,7 @@ class Bubbles:
                 w = min(max(w, self.last_bounds[2], right-x+4), x2-x)
                 h = min(max(h, self.last_bounds[3], bottom-y+4), y2-y)
             self.last_bounds = (x, y, w, h)
+            canvas.frozen = (text, self.colors)
             canvas.configure(width=w, height=h)
             canvas.coords(label, px, py + max(0, (h - ty - py) // 2))
             bubble_style.paint(canvas, w, h, self.colors)

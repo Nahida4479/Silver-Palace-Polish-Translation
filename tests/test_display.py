@@ -38,6 +38,28 @@ class DisplayTest(unittest.TestCase):
         win.geometry.assert_called_with("422x88+538+478")
 
     @patch("app.bubble_style.paint")
+    def test_one_line_keeps_its_place_and_wrapping_while_the_english_types_out(self, paint):
+        with patch("sys.platform", "win32"):
+            bubbles = subtitles.Bubbles(Mock(), "Sans")
+        win, canvas = Mock(), Mock()
+        bubbles.make = Mock(return_value=(win, canvas))
+        canvas.bbox.return_value = (20, 14, 300, 44)
+        viewport = (240, 450, 1400, 620)
+        text = "Nie mam pojęcia, o czym mówisz, ale chętnie posłucham."
+        source = "ihavenoideawhatyouaretalkingaboutbutillgladlylisten"
+        for fraction, right, bottom in ((.15, 470, 526), (.5, 760, 526), (.9, 1090, 526),
+                                        (1, 1160, 526), (1, 1160, 560)):
+            bubbles.show([((text, source, fraction), (*viewport, 400, 500, right, bottom), 20)])
+        canvas.create_text.assert_called_once()
+        canvas.itemconfigure.assert_not_called()
+        self.assertEqual({c.args[1:] for c in canvas.coords.call_args_list}, {(9, 5)})
+        places = {c.args[0].split("+", 1)[1] for c in win.geometry.call_args_list}
+        sizes = [tuple(map(int, c.args[0].split("+")[0].split("x"))) for c in win.geometry.call_args_list]
+        self.assertEqual(len(places), 1)
+        self.assertGreaterEqual(sizes[0][0], 1160 - 398 + 4 - 4)
+        self.assertEqual(sorted(sizes), sizes)
+
+    @patch("app.bubble_style.paint")
     def test_growing_line_shows_full_text_in_one_geometry(self, paint):
         with patch("sys.platform", "win32"):
             bubbles = subtitles.Bubbles(Mock(), "Sans")
@@ -52,7 +74,8 @@ class DisplayTest(unittest.TestCase):
             bubbles.show([((text, "waitamomentplease", fraction), box, 20)])
         self.assertEqual([c.args[0] for c in win.geometry.call_args_list],
                          ["404x49+398+488", "406x68+398+488"])
-        self.assertEqual(canvas.coords.call_args.args[1:], (9, 14))
+        self.assertEqual(canvas.coords.call_args.args[1:], (9, 5))
+        canvas.create_text.assert_called_once()
         self.assertEqual(canvas.create_text.call_args.kwargs["text"], text)
         canvas.itemconfigure.assert_not_called()
         bubbles.show([(("Tak!", "yes", 1), (*viewport, 570, 490, 630, 510), 20)])
