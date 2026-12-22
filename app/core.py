@@ -332,7 +332,7 @@ def game_sources(paks):
         return _sources[signature]
 
 
-def subtitle_pairs(choices=None):
+def subtitle_pairs(choices=None, ids=None):
     """Use the bundled OCR index even on the first launch without readable game files."""
     path = bundle_path()
     if not path.is_file():
@@ -358,6 +358,8 @@ def subtitle_pairs(choices=None):
                 choices.append((source, entry[1]))
         else:
             pairs.append((source, entry[1]))
+            if ids is not None:
+                ids.append(ident)
     return pairs
 
 

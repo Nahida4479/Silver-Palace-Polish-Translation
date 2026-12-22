@@ -407,9 +407,9 @@ def gui(auto_subtitles=True, probe=None):
                     if request != self.subtitle_request:
                         return
                     try:
-                        choices = []
-                        pairs = core.subtitle_pairs(choices)
-                        matcher = subtitles.Matcher(pairs, core.female_player(), choices)
+                        choices, ids = [], []
+                        pairs = core.subtitle_pairs(choices, ids)
+                        matcher = subtitles.Matcher(pairs, core.female_player(), choices, ids)
                         if not matcher.translated:
                             raise ValueError("Brak przetłumaczonych tekstów fabuły dla tej wersji gry.")
                     except Exception as error:

@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from app import subtitles, window_capture
+from common.dialogue import key
 
 
 class CaptureTest(unittest.TestCase):
@@ -218,6 +219,98 @@ class CaptureTest(unittest.TestCase):
             r.ocr_loop()
         r.on_error.assert_not_called()
         self.assertEqual(shown, [a, [], b, [], a, a])
+
+    def test_scene_order_gives_only_certain_next_lines(self):
+        pairs = [("First line here.", "Pierwsza."), ("Second line here.", "Druga."),
+                 ("Third line here.", "Trzecia."), ("Narration.", "Narracja."),
+                 ("Other scene.", "Inna scena."), ("Second line here.", "Druga.")]
+        ids = ["c_scenario_a:1000001001", "c_scenario_a:1000001002", "c_scenario_a:1000001003",
+               "c_scenario_a:1000001999", "c_scenario_a:1000002001", "c_scenario_a:1000002002"]
+        m = subtitles.Matcher(pairs, ids=ids)
+        self.assertEqual(m.following[key("First line here.")], key("Second line here."))
+        self.assertNotIn(key("Second line here."), m.scene)
+        self.assertNotIn(key("Second line here."), m.following)
+        self.assertNotIn(key("Third line here."), m.following)
+        self.assertEqual(subtitles.Matcher(pairs).following, {})
+
+    def test_next_line_is_shown_when_letters_appear_and_rejected_at_once(self):
+        r = self.reader
+        r.matcher = subtitles.Matcher(
+            [("First line here.", "Pierwsza."), ("Second line here.", "Druga kwestia."),
+             ("Third line here.", "Trzecia.")],
+            ids=["c_scenario_a:1000001001", "c_scenario_a:1000001002", "c_scenario_a:1000001003"])
+        first = key("First line here.")
+        r.last = (("Pierwsza.", first, 1), (0, 0, 180, 90, 45, 42, 138, 60), 20)
+        r.on_text = Mock()
+        r.arm_guess()
+        self.assertEqual(r.guess[0], key("Second line here."))
+        blank = np.zeros((90, 180, 4), dtype=np.uint8)
+        r.try_guess(blank, (0, 0))
+        r.on_text.assert_not_called()
+        frame = blank.copy()
+        frame[44:58, 46:120:4, :3] = 240
+        r.try_guess(frame, (0, 0))
+        shown = r.on_text.call_args.args[0]
+        self.assertEqual(shown[0][0][:2], ("Druga kwestia.", key("Second line here.")))
+        self.assertTrue(r.showing)
+        self.assertIsNone(r.guess)
+        r.judge_guess(key("Second line here."))
+        self.assertEqual(r.blocked, set())
+        r.guessed = (key("Second line here."), ("c_scenario_a", "1000001"))
+        r.judge_guess(key("Third line here."))
+        self.assertEqual(r.blocked, {("c_scenario_a", "1000001")})
+        r.last = (("Pierwsza.", first, 1), (0, 0, 180, 90, 45, 42, 138, 60), 20)
+        r.arm_guess()
+        self.assertIsNone(r.guess)
+
+    def test_too_long_new_line_is_not_guessed_and_options_block_guessing(self):
+        r = self.reader
+        r.showing = False
+        r.matcher = subtitles.Matcher(
+            [("A much longer first line of speech.", "Pierwsza."), ("Ok.", "Dobrze.")],
+            ids=["c_scenario_a:1000001001", "c_scenario_a:1000001002"])
+        r.last = (("Pierwsza.", key("A much longer first line of speech."), 1), (0, 0, 180, 90, 20, 42, 160, 60), 20)
+        r.on_text = Mock()
+        r.arm_guess()
+        frame = np.zeros((90, 180, 4), dtype=np.uint8)
+        frame[44:58, 20:170:4, :3] = 240
+        r.try_guess(frame, (0, 0))
+        r.on_text.assert_not_called()
+        r.guess = None
+        r.choices_at = subtitles.time.monotonic()
+        r.arm_guess()
+        self.assertIsNone(r.guess)
+
+    def test_rejected_guess_is_hidden_at_once(self):
+        r = self.reader
+        r.jobs = queue.Queue()
+        r.load_engine = Mock()
+        r.showing = True
+        r.guessed = ("secondlinehere", ("c_scenario_a", "1000001"))
+        image = np.zeros((90, 180, 4), dtype=np.uint8)
+        r.read = Mock(return_value=[])
+        r.jobs.put((0, image, (0, 0)))
+        r.jobs.put((0, image, (0, 0)))
+        r.on_text.side_effect = lambda text: r.stop()
+        with patch("app.subtitles.time.monotonic", side_effect=[0, 1.2, 1.2, 1.2]):
+            r.ocr_loop()
+        self.assertEqual(r.on_text.call_args.args[0], subtitles.HIDE_NOW)
+        self.assertEqual(r.blocked, {("c_scenario_a", "1000001")})
+
+    def test_dialogue_read_never_scans_the_answer_column(self):
+        r = self.reader
+        r.matcher = subtitles.Matcher([("Who stole the silver?", "Kto ukradł srebro?")],
+                                      choices=[("A bank.", "Bank.")])
+        r.scan_choices = Mock()
+        r.read = Mock(return_value=[])
+        image = np.zeros((300, 600, 4), dtype=np.uint8)
+        r.read_frame(Mock(), image, 0, 0, 0)
+        r.scan_choices.assert_not_called()
+        self.assertFalse(r.want_options(image, 10.0))
+        image[250:270, 100:300:3, :3] = 240
+        self.assertTrue(r.want_options(image, 10.0))
+        self.assertFalse(r.want_options(image, 10.1))
+        self.assertTrue(r.want_options(image, 10.6))
 
     def test_one_noisy_frame_does_not_hide_until_short_grace(self):
         r = self.reader
@@ -507,6 +600,7 @@ class CaptureTest(unittest.TestCase):
             ("The silver leaked out.",290), ("The safe door had a secret",390),
             ("compartment.",415), ("A magic box.",510))]
         engine = Mock(side_effect=[(labels, None), ([row("Who stole the silver?",340,65,278)], None)])
+        r.choices = r.scan_choices(engine,img,97,115,0.0)
         result = r.read_frame(engine,img,97,115,0)
         self.assertEqual(len(r.choices), 5)
         self.assertEqual(r.choices[-1][0], "Magiczne pudełko.")

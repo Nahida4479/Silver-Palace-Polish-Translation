@@ -55,7 +55,7 @@ HUD_ACTIONS = {"enter", "exit", "jump", "dash", "walk", "grab", "inspect", "summ
 
 
 class Matcher:
-    def __init__(self, pairs, female=False, choices=()):
+    def __init__(self, pairs, female=False, choices=(), ids=None):
         compact = {"icouldsaythesametoyou": "Mogę powiedzieć to samo.",
                    "aliveandkickingasexpected": "Jak widać, w świetnej formie…",
                    "thesafedoorhadasecretcompartment": "W drzwiach sejfu była skrytka."}
@@ -91,6 +91,28 @@ class Matcher:
         self.prefixes = sorted(self.exact)
         self.translated = sum(not v.startswith(MISSING) for v in self.exact.values())
         self.cursor = -1
+        self.following, self.scene = self.script(cleaned, ids)
+
+    def script(self, cleaned, ids):
+        """The line that comes next in the same scene, for lines whose next line is certain."""
+        if not ids or len(ids) != len(cleaned):
+            return {}, {}
+        place, scene = [], {}
+        for (source, pl), ident in zip(cleaned, ids):
+            table, _, number = ident.partition(":")
+            k = key(source)
+            ok = k in self.exact and not self.exact[k].startswith(MISSING) and number.isdigit() and len(number) > 3
+            place.append((k, table, number[:-3], int(number[-3:]) if ok else None))
+            if ok:
+                scene.setdefault(k, set()).add((table, number[:-3]))
+        following = {}
+        for (k, table, group, n), (nk, ntable, ngroup, nn) in zip(place, place[1:]):
+            if n is None or nn is None or n >= 800 or nn != n + 1 or (table, group) != (ntable, ngroup):
+                continue
+            following.setdefault(k, set()).add(nk)
+        following = {k: next(iter(v)) for k, v in following.items()
+                     if len(v) == 1 and len(scene[k]) == 1 and v != {k}}
+        return following, {k: next(iter(v)) for k, v in scene.items() if len(v) == 1}
 
     def __len__(self):
         return len(self.exact)
@@ -335,6 +357,10 @@ class Reader(threading.Thread):
         self.choice_seen = {}
         self.next_choice_scan = 0.0
         self.next_caption_scan = 0.0
+        self.option_jobs = queue.Queue(maxsize=1)
+        self.last = self.guess = self.guessed = None
+        self.blocked = set()
+        self.choices_at = 0.0
         self.menu_visible = False
         self.showing = False
         self.game = GameWindow()
@@ -423,6 +449,7 @@ class Reader(threading.Thread):
                 return
             self.points = None
             self.epoch += 1
+            self.arm_guess()
             self.emit([])
         self.retry_ocr.set()
 
@@ -596,6 +623,7 @@ class Reader(threading.Thread):
                         continue
                     if not started:
                         threading.Thread(target=self.ocr_loop, daemon=True).start()
+                        threading.Thread(target=self.option_loop, daemon=True).start()
                         started = True
                     if sys.platform == "win32" and self.showing and not self.excluded() and time.monotonic() - last_grab < SLOW_INTERVAL:
                         self.stopped.wait(CAPTURE_INTERVAL)
@@ -614,8 +642,9 @@ class Reader(threading.Thread):
                                 self.watch(small, area_of[1])
                                 self.stopped.wait(CAPTURE_INTERVAL)
                                 continue
-                    elif not self.showing and since < IDLE_INTERVAL and not self.retry_ocr.is_set():
-                        self.stopped.wait(IDLE_INTERVAL - since)
+                    elif (not self.showing and since < (CAPTURE_INTERVAL if self.guess else IDLE_INTERVAL)
+                          and not self.retry_ocr.is_set()):
+                        self.stopped.wait((CAPTURE_INTERVAL if self.guess else IDLE_INTERVAL) - since)
                         continue
                     last_grab = time.monotonic()
                     try:
@@ -644,8 +673,16 @@ class Reader(threading.Thread):
                         continue
                     shape = image.shape[:2]
                     self.watch(image)
+                    if self.guess and not self.showing:
+                        self.try_guess(image, offset)
                     roi = self.thumb(image)
                     now = time.monotonic()
+                    if self.want_options(image, now):
+                        try:
+                            self.option_jobs.get_nowait()
+                        except queue.Empty:
+                            pass
+                        self.option_jobs.put((self.generation, image, offset))
                     interval = .18 if self.showing else RECHECK_INTERVAL
                     changed = self.changed(last_roi, roi) and (self.showing or self.choices or self.has_text(roi))
                     if changed or self.retry_ocr.is_set() or now - last_read >= interval:
@@ -1015,17 +1052,6 @@ class Reader(threading.Thread):
         h, w = image.shape[:2]
         if not getattr(self.matcher, "choices", None):
             return self.read(engine, image, ox, oy, (ox, ox+w))
-        now = time.monotonic()
-        # A new line is read first; the answer column waits for the next frame.
-        early = (not self.showing and not self.choices and not getattr(self, "deferred", False)
-                 and now >= self.next_choice_scan and self.dialogue_letters(image))
-        self.deferred = early
-        if now >= self.next_choice_scan and not early:
-            self.next_choice_scan = now + (.32 if self.choices else .52)
-            options = self.scan_choices(engine, image, ox, oy, now)
-            if generation != self.generation:
-                return []
-            self.choices = options
         # Restore the original dialogue crop, below the last choice.
         top = round(h * (.65-CHOICE_TOP)/(1-CHOICE_TOP))
         right = round(w * .88 / .94)
@@ -1081,6 +1107,103 @@ class Reader(threading.Thread):
         background = np.mean(np.min(image[dy,dx,:3], axis=1) > 145) if len(dy) else 0
         return light >= .68 and light - background >= .42
 
+    def option_loop(self):
+        """Its own OCR for the answer column, so a new line never waits for it."""
+        try:
+            self.lower_priority()
+            engine = self.load_engine()
+            generation = None
+            while not self.stopped.is_set():
+                try:
+                    job, image, (ox, oy) = self.option_jobs.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                if job != generation:
+                    generation = job
+                    self.choice_seen.clear()
+                if job != self.generation:
+                    continue
+                now = time.monotonic()
+                options = self.scan_choices(engine, image, ox, oy, now)
+                if job == self.generation:
+                    self.choices = options
+                    if options:
+                        self.choices_at = now
+                self.stopped.wait(.05)
+        except Exception as error:
+            self.stopped.set()
+            self.on_error(error)
+
+    def want_options(self, image, now):
+        if not getattr(self.matcher, "choices", None) or now < self.next_choice_scan:
+            return False
+        if not (self.choices or self.showing or self.dialogue_letters(image)):
+            return False
+        self.next_choice_scan = now + (.32 if self.choices else .52)
+        return True
+
+    def arm_guess(self):
+        """When a line goes away, prepare the line that comes next in its scene."""
+        following = getattr(self.matcher, "following", None)
+        last = self.last
+        if not isinstance(following, dict) or not last or self.guessed or len(last[1]) != 8:
+            return
+        row, box, size = last
+        nxt = following.get(row[1])
+        scene = self.matcher.scene.get(nxt)
+        if (not nxt or scene in self.blocked or self.choices or time.monotonic() - self.choices_at < 2
+                or self.matcher.exact[nxt].startswith(MISSING)):
+            return
+        ratio = (box[6] - box[4]) / max(1, len(row[1]))
+        self.guess = (nxt, self.matcher.named(self.matcher.exact[nxt]), box, size, ratio,
+                      time.monotonic() + 1.2, scene)
+
+    def try_guess(self, image, offset):
+        """Show the expected line as soon as new letters appear where the last one was."""
+        import numpy as np
+        nxt, text, box, size, ratio, deadline, scene = self.guess
+        if time.monotonic() > deadline:
+            self.guess = None
+            return
+        ox, oy = offset
+        x1, y1, x2, y2, left, top, right, bottom = box
+        line_h = max(1, bottom - top)
+        h, w = image.shape[:2]
+        t0, b0 = max(0, int(top - oy - line_h * .5)), min(h, int(bottom - oy + line_h * 1.6))
+        a0, c0 = max(0, int(x1 - ox)), min(w, int(x2 - ox))
+        band = image[t0:b0:2, a0:c0:2, :3]
+        if not band.size:
+            return
+        bright = band.min(axis=2) >= TEXT_LEVEL
+        if int(bright.sum()) < 12:
+            return
+        rows, cols = np.nonzero(bright.any(axis=1))[0], np.nonzero(bright.any(axis=0))[0]
+        l, r = a0 + int(cols[0]) * 2, a0 + int(cols[-1]) * 2 + 2
+        t, b = t0 + int(rows[0]) * 2, t0 + int(rows[-1]) * 2 + 2
+        expected = len(nxt) * ratio
+        if r - l > expected * 1.3 + 2 * line_h and expected < x2 - ox - l:
+            return
+        found = [((text, nxt, 1), (x1, y1, x2, y2, l + ox, t + oy, r + ox, b + oy), size)]
+        with self.lock:
+            if self.showing or self.guess is None:
+                return
+            self.guess = None
+            self.guessed = (nxt, scene)
+            self.emit(found)
+        if DEBUG:
+            print(f"ZGADUJĘ: {text[:60]!r}", flush=True)
+        self.retry_ocr.set()
+
+    def judge_guess(self, source):
+        if not self.guessed:
+            return
+        nxt, scene = self.guessed
+        self.guessed = None
+        if source != nxt:
+            self.blocked.add(scene)
+        if DEBUG:
+            print("ZGADYWANIE: " + ("trafione" if source == nxt else "pudło, w tej scenie już nie zgaduję"), flush=True)
+
     def ocr_loop(self):
         try:
             self.lower_priority()
@@ -1099,10 +1222,10 @@ class Reader(threading.Thread):
                 if generation != self.generation:
                     continue
                 if last_generation != generation:
+                    if last_generation is not None:
+                        self.guess = self.guessed = None
                     last_generation = generation
                     last_check = 0.0
-                    self.choice_seen.clear()
-                    self.next_choice_scan = 0.0
                     missing_since = visible = hidden = None
                     confirm_return = False
                 if epoch != self.epoch:
@@ -1147,11 +1270,13 @@ class Reader(threading.Thread):
                     confirm_return = False
                     with self.lock:
                         self.points = None
+                        self.guess = self.guessed = None
                         if self.showing:
                             self.emit([], at_once=True)
                 elif found:
                     # A fading line can briefly be recognized again after it has gone.
                     source = found[0][0][1]
+                    self.judge_guess(source)
                     if (self.showing and visible and source != visible and
                             found[0][0][2] < 1 and source in visible and
                             self.still_visible(image, points)):
@@ -1176,6 +1301,8 @@ class Reader(threading.Thread):
                             continue
                         self.points = points
                         visible = source
+                        if settled:
+                            self.last = found[0]
                         self.emit(found)
                 else:
                     confirm_return = False
@@ -1189,12 +1316,14 @@ class Reader(threading.Thread):
                             missing_since = now - (time.perf_counter() - started)
                         # End promptly if we have visual evidence that the line
                         # vanished. Without it, tolerate a longer OCR gap.
-                        grace = .22 if points is not None else MISS_GRACE
+                        grace = 1.0 if self.guessed else .22 if points is not None else MISS_GRACE
                         if now - missing_since >= grace:
                             hidden = (visible, now)
+                            wrong = self.guessed is not None
+                            self.judge_guess(None)
                             with self.lock:
                                 self.points = None
-                                self.emit([])
+                                self.emit([], at_once=wrong)
                         else:
                             self.retry_ocr.set()
                 # Leave CPU time for the game during continuously changing scenes.
