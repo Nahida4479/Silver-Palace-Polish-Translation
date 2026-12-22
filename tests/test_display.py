@@ -35,7 +35,7 @@ class DisplayTest(unittest.TestCase):
         paint.assert_called_once()
         canvas.bbox.return_value = (7, 8, 712, 83)
         bubbles.draw(win, canvas, "Dłuższa kwestia " * 9, box, 20)
-        win.geometry.assert_called_with("720x88+240+478")
+        win.geometry.assert_called_with("422x88+538+478")
 
     @patch("app.bubble_style.paint")
     def test_growing_line_shows_full_text_in_one_geometry(self, paint):
@@ -85,12 +85,57 @@ class DisplayTest(unittest.TestCase):
                              ("Szybko!", "hurry")):
             bubbles.show([((text, source, 1), box, 20)])
             self.assertEqual(bubbles.draw.call_args.args[2], text)
-        bubbles.show([])
+        bubbles.show([], at_once=True)
         win.withdraw.assert_called_once()
         self.assertEqual(bubbles.shown, [])
         bubbles.choices = (("Fabryka.", 550, 150, 140, 16),)
         bubbles.show([(("Fabryka.", "afactory", 1), box, 20)])
         self.assertEqual(bubbles.shown, [])
+
+    def test_line_stays_for_its_reading_time_unless_replaced_or_a_menu_opens(self):
+        with patch("sys.platform", "win32"):
+            bubbles = subtitles.Bubbles(Mock(), "Sans")
+        win, canvas = Mock(), Mock()
+        bubbles.make = Mock(return_value=(win, canvas))
+        bubbles.draw = Mock()
+        canvas.bbox.return_value = (0, 0, 50, 20)
+        box = (10, 30, 600, 240, 150, 100, 440, 130)
+        short = [(("Szybko!", "hurry", 1), box, 20)]
+        long = [(("Jesteś niesamowity… że tak wszystko połączyłeś. Nic dziwnego.", "amazing", 1), box, 20)]
+        self.assertEqual(bubbles.reading_time("Szybko!"), subtitles.READ_MIN)
+        self.assertEqual(bubbles.reading_time("x" * 400), subtitles.READ_MAX)
+        clock = [100.0]
+        with patch("app.subtitles.time.monotonic", side_effect=lambda: clock[0]):
+            bubbles.show(short)
+            clock[0] += .6
+            bubbles.show([])
+            self.assertEqual(bubbles.shown, short)
+            win.withdraw.assert_not_called()
+            clock[0] += .5
+            bubbles.tick()
+            win.withdraw.assert_not_called()
+            clock[0] = 100 + subtitles.READ_MIN
+            bubbles.tick()
+            win.withdraw.assert_called_once()
+            self.assertEqual(bubbles.shown, [])
+            bubbles.show(short)
+            bubbles.show([])
+            bubbles.show(long)
+            self.assertEqual(bubbles.draw.call_args.args[2], long[0][0][0])
+            self.assertIsNone(bubbles.hide_at)
+            bubbles.show([])
+            self.assertEqual(bubbles.hide_at, clock[0] + bubbles.reading_time(long[0][0][0]))
+            bubbles.show_choices((("Fabryka.", 550, 150, 140, 16),))
+            self.assertEqual(bubbles.shown, [])
+            bubbles.show_choices(())
+            bubbles.show(short)
+            bubbles.show([], at_once=True)
+            self.assertEqual(bubbles.shown, [])
+            clock[0] += 1
+            bubbles.show(short)
+            clock[0] += 10
+            bubbles.show([])
+            self.assertEqual(bubbles.shown, [])
 
     @patch("app.bubble_style.paint")
     def test_growing_ocr_matches_do_not_move_window(self, paint):

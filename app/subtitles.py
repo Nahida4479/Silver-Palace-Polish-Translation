@@ -36,6 +36,8 @@ WRAP_EM = 24
 RED = "#240e1e"
 KEY = "#010203"
 MISSING = "\0"
+HIDE_NOW = ("hide now",)
+READ_BASE, READ_PER_CHAR, READ_MIN, READ_MAX = .8, 1 / 17, 1.5, 4.0
 PLAYER, SIBLING = "\1", "\2"
 NAMES = re.compile(r"[{<](Second)?PlayerName[}>]")
 UI_LABELS = {
@@ -383,11 +385,12 @@ class Reader(threading.Thread):
         h, w = diff.shape
         return diff.reshape(h // 16, 16, w // 16, 16).mean(axis=(1, 3)).max() >= STILL
 
-    def emit(self, found):
+    def emit(self, found, at_once=False):
+        """at_once: a menu, another window or a moved game window, not the end of a line."""
         if DEBUG and (bool(found) or self.showing):
-            print("TŁUMACZENIE: " + (repr(found[0][0][0][:70]) if found else "chowam"), flush=True)
+            print("TŁUMACZENIE: " + (repr(found[0][0][0][:70]) if found else "chowam" + (" od razu" if at_once else "")), flush=True)
         self.showing = bool(found)
-        self.on_text(found)
+        self.on_text(HIDE_NOW if at_once and not found else found)
 
     @staticmethod
     def watch_area(points, shape):
@@ -587,7 +590,7 @@ class Reader(threading.Thread):
                             self.points = None
                             self.epoch += 1
                             if self.showing:
-                                self.emit([])
+                                self.emit([], at_once=True)
                     if not rect:
                         self.stopped.wait(0.35)
                         continue
@@ -1126,7 +1129,7 @@ class Reader(threading.Thread):
                     with self.lock:
                         self.points = None
                         if self.showing:
-                            self.emit([])
+                            self.emit([], at_once=True)
                 elif found:
                     # A fading line can briefly be recognized again after it has gone.
                     source = found[0][0][1]
@@ -1193,6 +1196,7 @@ class Bubbles:
         self.hidden = False
         self.anchor = None
         self.last_bounds = None
+        self.shown_at = self.hide_at = None
         self.display = None
         if not self.excluded:
             import ctypes as c
@@ -1241,6 +1245,9 @@ class Bubbles:
         area_x, area_y = x1, y1
         if getattr(self, "anchor", None):
             x1, y1 = self.anchor
+        else:
+            # The speaker's name stands left of the line: never cover it.
+            x1 = max(x1, left - 2)
         limit_w, limit_h = x2-x1, y2-y1
         px, py = max(7, round(line_h*.45)), max(4, round(line_h*.25))
         layout = (box, text, line_h, self.colors, getattr(self, "anchor", None))
@@ -1283,7 +1290,27 @@ class Bubbles:
             print(f"DYMEK: {win.winfo_width()}x{win.winfo_height()}+{win.winfo_rootx()}+{win.winfo_rooty()}, "
                   f"widoczny={bool(win.winfo_ismapped())}, ukryty={self.hidden}", flush=True)
 
-    def show(self, found):
+    @staticmethod
+    def reading_time(text):
+        return min(READ_MAX, max(READ_MIN, READ_BASE + len(text) * READ_PER_CHAR))
+
+    def tick(self):
+        """Hide a line that was kept on screen to be read, once its reading time is over."""
+        if self.hide_at is not None and time.monotonic() >= self.hide_at:
+            self.show([], at_once=True)
+
+    def show(self, found, at_once=False):
+        if found:
+            self.hide_at = None
+        elif self.shown and not at_once and not self.choices:
+            # The game may take a line away before it can be read. Keep it for
+            # its reading time, counted from when it first appeared here.
+            deadline = (self.shown_at or 0) + self.reading_time(self.shown[0][0][0])
+            if time.monotonic() < deadline:
+                self.hide_at = deadline
+                return
+        if not found:
+            self.hide_at = None
         # A late OCR result from before the menu opened must never replace
         # the speech with a choice or carry it into the next utterance.
         if found and self.choices:
@@ -1340,6 +1367,8 @@ class Bubbles:
                    and max(abs(a - b) for a, b in zip(new[1], old[1])) <= 6
                    for new, old in zip(found, self.shown)):
                 return
+        if found and not (self.shown and found[0][0][1] == self.shown[0][0][1]):
+            self.shown_at = time.monotonic()
         keep_anchor = False
         if self.last_bounds and self.shown and found:
             old_row, old_box, old_h = self.shown[0]
@@ -1368,6 +1397,8 @@ class Bubbles:
         if choices == self.choices:
             return
         self.choices = choices
+        if choices and self.hide_at is not None:
+            self.show([], at_once=True)
         if choices and self.shown:
             text, src, _ = self.shown[0][0]
             if any(text == item[0] for item in choices):
@@ -1394,7 +1425,7 @@ class Bubbles:
 
     def hide(self):
         self.show_choices(())
-        self.show([])
+        self.show([], at_once=True)
 
     def blank(self, hidden):
         self.hidden = hidden

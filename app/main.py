@@ -305,9 +305,11 @@ def gui(auto_subtitles=True, probe=None):
                 if owner is self.reader:
                     found = result
             self.bubbles.show_choices(self.reader.choices if self.reader else ())
-            if found is not None:
-                found = found if self.reader else []
+            if found is subtitles.HIDE_NOW or (found is not None and not self.reader):
+                self.bubbles.show([], at_once=True)
+            elif found is not None:
                 self.bubbles.show([f for f in found if not f[0][0].startswith(subtitles.MISSING)])
+            self.bubbles.tick()
             while not self.blank_requests.empty():
                 hidden, done = self.blank_requests.get()
                 self.bubbles.blank(hidden)

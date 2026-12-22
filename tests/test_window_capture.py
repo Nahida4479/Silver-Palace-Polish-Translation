@@ -309,7 +309,7 @@ class CaptureTest(unittest.TestCase):
         r.jobs.get = Mock(side_effect=[r.jobs.get_nowait()])
         r.ocr_loop()
         r.on_error.assert_not_called()
-        r.on_text.assert_called_once_with([])
+        r.on_text.assert_called_once_with(subtitles.HIDE_NOW)
 
     def test_hp_key_icons_cannot_predict_williams(self):
         r = self.reader
